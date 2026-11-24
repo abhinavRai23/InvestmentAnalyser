@@ -164,7 +164,7 @@ export function DirectStocksAnalyzer() {
         (stock.isin && livePrices[stock.isin]) ||
         livePrices[stock.name];
 
-      const yahooSymbol = resolveYahooTicker(stock.name);
+      const yahooSymbol = resolveYahooTicker(stock.name, stock.isin);
       const target = findMatchingStockTarget(stock, yahooSymbol, stockTargets);
 
       const currentPrice =

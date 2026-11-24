@@ -1,6 +1,7 @@
 import YahooFinance from 'yahoo-finance2';
 import { LiveData } from './types';
 import { KNOWN_TICKER_MAP, resolveYahooTicker } from '../tickerMapping';
+import { getGrowwGoldRatePerGram } from './growwMetalRates';
 
 export { KNOWN_TICKER_MAP, resolveYahooTicker };
 
@@ -64,25 +65,40 @@ export async function fetchYahooStockPricesBatch(symbols: string[]): Promise<Map
   return results;
 }
 
-export async function fetchYahooStockPrice(query: string): Promise<LiveData | null> {
+export async function fetchYahooStockPrice(query: string, isin?: string): Promise<LiveData | null> {
   try {
     const trimmed = query.trim();
     const upper = trimmed.toUpperCase();
 
-    // 1. Direct symbol check in known map
-    let targetSymbol: string | undefined = resolveYahooTicker(trimmed) || undefined;
+    // 1. Direct symbol check in known map (supports ISIN and name)
+    let targetSymbol: string | undefined = resolveYahooTicker(trimmed, isin) || undefined;
 
     // 2. Fallback to Yahoo search if not in map
     if (!targetSymbol) {
-      const searchRes: any = await yahoo.search(query);
-      const quotes = Array.isArray(searchRes.quotes)
-        ? searchRes.quotes.filter((q: any) => typeof q?.symbol === 'string' && q.symbol.length > 0)
-        : [];
+      if (isin) {
+        try {
+          const isinSearch: any = await yahoo.search(isin);
+          const isinQuotes = Array.isArray(isinSearch.quotes)
+            ? isinSearch.quotes.filter((q: any) => typeof q?.symbol === 'string' && q.symbol.length > 0)
+            : [];
+          const indianIsinQuote = isinQuotes.find((q: any) => q.symbol.endsWith('.NS') || q.symbol.endsWith('.BO'));
+          if (indianIsinQuote) targetSymbol = indianIsinQuote.symbol;
+        } catch {
+          // continue to name search
+        }
+      }
 
-      if (quotes.length === 0) return null;
+      if (!targetSymbol) {
+        const searchRes: any = await yahoo.search(query);
+        const quotes = Array.isArray(searchRes.quotes)
+          ? searchRes.quotes.filter((q: any) => typeof q?.symbol === 'string' && q.symbol.length > 0)
+          : [];
 
-      const indianQuote = quotes.find((q: any) => q.symbol.endsWith('.NS') || q.symbol.endsWith('.BO'));
-      targetSymbol = indianQuote ? indianQuote.symbol : quotes[0].symbol;
+        if (quotes.length === 0) return null;
+
+        const indianQuote = quotes.find((q: any) => q.symbol.endsWith('.NS') || q.symbol.endsWith('.BO'));
+        targetSymbol = indianQuote ? indianQuote.symbol : quotes[0].symbol;
+      }
     }
 
     if (!targetSymbol) return null;
@@ -155,9 +171,21 @@ export async function fetchYahooStockPrice(query: string): Promise<LiveData | nu
 
 /**
  * Derives the live market spot price of 1 gram of 24k gold in INR.
- * Uses Nippon India ETF Gold BeES (GOLDBEES.NS) scaled to Indian retail bullion spot rate (~₹13,950/g, ~₹1,39,500/10g).
+ * Uses official IBJA 24K bullion spot rate from Groww CMS API (~₹12,656/g),
+ * falling back to Nippon India ETF Gold BeES (GOLDBEES.NS * 123.0) if unavailable.
  */
 export async function getGoldSpotRatePerGram(): Promise<LiveData | null> {
+  // 1. Direct official IBJA 24K rate from Groww CMS API
+  try {
+    const growwGold = await getGrowwGoldRatePerGram();
+    if (growwGold && growwGold.price > 0) {
+      return growwGold;
+    }
+  } catch (err) {
+    console.warn('Groww gold spot rate fetch failed, falling back to ETF proxy', err);
+  }
+
+  // 2. Fallback: Nippon India ETF Gold BeES (GOLDBEES.NS) scaled to retail bullion rate
   try {
     const goldbees = await fetchYahooStockPrice('GOLDBEES');
     if (goldbees && goldbees.price > 0) {

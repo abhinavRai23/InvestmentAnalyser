@@ -12,6 +12,11 @@ describe("resolveYahooTicker", () => {
     expect(resolveYahooTicker("MIRAEAMC - MAM150ETF")).toBe("MIDCAPETF.NS");
     expect(resolveYahooTicker("UTIAMC-GOLDSHARE")).toBe("GOLDBETA.NS");
     expect(resolveYahooTicker("NIP IND ETF GOLD BEES")).toBe("GOLDBEES.NS");
+    expect(resolveYahooTicker("SBI GOLD ETF")).toBe("SBIGOLD.NS");
+    expect(resolveYahooTicker("SBI-ETF GOLD")).toBe("SBIGOLD.NS");
+    expect(resolveYahooTicker("INF200KA16D8")).toBe("SBIGOLD.NS");
+    expect(resolveYahooTicker("SBI GOLD ETF", "INF200KA16D8")).toBe("SBIGOLD.NS");
+    expect(resolveYahooTicker("SBI-ETF NIFTY 50")).toBe("SETFNIF50.BO");
   });
 
   it("resolves direct equity stocks correctly", () => {

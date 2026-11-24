@@ -42,7 +42,7 @@ export async function POST(req: Request) {
       } else if (asset.type === 'mutual_fund') {
         mfAssets.push(asset);
       } else if (['stock', 'etf', 'gold', 'silver'].includes(asset.type)) {
-        const symbol = resolveYahooTicker(asset.name);
+        const symbol = resolveYahooTicker(asset.name, asset.isin);
         stockEtfAssets.push({ ...asset, symbol: symbol || undefined });
       }
     }
@@ -82,12 +82,12 @@ export async function POST(req: Request) {
         } else if (asset.type === 'sgb' || upperName.includes('GOLDBOND') || upperName.includes('SGB')) {
           liveData = await fetchSgbLivePrice(asset.isin, asset.name);
         } else if (['stock', 'etf', 'gold', 'silver'].includes(asset.type)) {
-          const symbol = resolveYahooTicker(asset.name);
+          const symbol = resolveYahooTicker(asset.name, asset.isin);
           if (symbol && batchQuoteMap.has(symbol.toUpperCase())) {
             liveData = batchQuoteMap.get(symbol.toUpperCase()) || null;
           } else {
             // Fallback to single fetch
-            liveData = await fetchYahooStockPrice(asset.name);
+            liveData = await fetchYahooStockPrice(asset.name, asset.isin);
           }
         }
 

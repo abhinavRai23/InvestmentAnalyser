@@ -12,8 +12,12 @@ export const KNOWN_TICKER_MAP: Record<string, string> = {
   "HDFC GOLD ETF": "HDFCGOLD.NS",
   "KOTAK GOLD ETF": "GOLD1.NS",
   "KOTAKGOLD": "GOLD1.NS",
-  "SBI-ETF GOLD": "SETFGOLD.NS",
-  "SBI GOLD ETF": "SETFGOLD.NS",
+  "SBI-ETF GOLD": "SBIGOLD.NS",
+  "SBI GOLD ETF": "SBIGOLD.NS",
+  "SBI ETF GOLD": "SBIGOLD.NS",
+  "SETFGOLD": "SBIGOLD.NS",
+  "SBIGOLD": "SBIGOLD.NS",
+  "INF200KA16D8": "SBIGOLD.NS",
   "UTIAMC-GOLDSHARE": "GOLDBETA.NS",
   "UTI GOLD ETF": "GOLDBETA.NS",
 
@@ -27,7 +31,7 @@ export const KNOWN_TICKER_MAP: Record<string, string> = {
   "TATAAML-TATSILV": "TATSILV.NS",
   "TATA SILVER ETF": "TATSILV.NS",
   "KOTAKSILVER": "SILVER.NS",
-  "KOTAK SILVER ETF": "SILVER.NS",
+  "KOTAK SILVER ETF": "SILVER1.NS",
 
   // Equity & Sectoral ETFs
   "NIP IND ETF NIFTY BEES": "NIFTYBEES.NS",
@@ -53,7 +57,9 @@ export const KNOWN_TICKER_MAP: Record<string, string> = {
   "MOTILAL OS NASDAQ100 ETF": "MON100.NS",
   "MON100": "MON100.NS",
   "MAFANG": "MAFANG.NS",
-  "SBI-ETF NIFTY 50": "SETFNIF50.NS",
+  "SBI-ETF NIFTY 50": "SETFNIF50.BO",
+  "SBI ETF NIFTY 50": "SETFNIF50.BO",
+  "SETFNIF50": "SETFNIF50.BO",
   "CPSE ETF": "CPSEETF.NS",
 
   // Direct Equity Stocks
@@ -122,10 +128,18 @@ export const KNOWN_TICKER_MAP: Record<string, string> = {
   "YES BANK": "YESBANK.NS",
 };
 
-export function resolveYahooTicker(query: string): string | null {
+export function resolveYahooTicker(query: string, isin?: string): string | null {
+  // 1. Direct ISIN match if provided
+  if (isin) {
+    const isinUpper = isin.trim().toUpperCase();
+    if (KNOWN_TICKER_MAP[isinUpper]) return KNOWN_TICKER_MAP[isinUpper];
+  }
+
+  if (!query) return null;
   const trimmed = query.trim();
   const upper = trimmed.toUpperCase();
 
+  // If query itself is an ISIN or exact key
   let targetSymbol: string | undefined = KNOWN_TICKER_MAP[trimmed] || KNOWN_TICKER_MAP[upper];
   if (targetSymbol) return targetSymbol;
 
