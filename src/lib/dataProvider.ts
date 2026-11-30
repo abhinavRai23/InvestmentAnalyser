@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { getDb } from '@/lib/db';
+import { getDb } from './db';
 
 export interface UnderlyingHolding {
   stockName: string;
