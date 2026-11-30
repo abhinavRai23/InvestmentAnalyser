@@ -13,6 +13,28 @@ function notifyListeners() {
 }
 
 /**
+ * Retrieves entry from Groww cache by ISIN, exact name, or normalized scheme name fallback.
+ */
+export function getGrowwCacheEntry(
+  holding: { name: string; isin?: string },
+  cache: Record<string, any>,
+): any {
+  if (!cache) return undefined;
+  if (holding.isin && cache[holding.isin]) return cache[holding.isin];
+  if (cache[holding.name]) return cache[holding.name];
+
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const holdingNorm = norm(holding.name);
+  if (!holdingNorm) return undefined;
+
+  for (const k of Object.keys(cache)) {
+    if (norm(k) === holdingNorm) return cache[k];
+  }
+
+  return undefined;
+}
+
+/**
  * Resolves the best display name for a holding.
  * Priority: Groww cache (by ISIN) > Groww cache (by name) > static ETF map > raw name
  */
@@ -20,7 +42,7 @@ export function resolveDisplayName(
   holding: { name: string; isin?: string },
   cache: Record<string, any>,
 ): string {
-  const entry = (holding.isin && cache[holding.isin]) || cache[holding.name];
+  const entry = getGrowwCacheEntry(holding, cache);
   if (entry) return entry.scheme_name || entry.fund_name || holding.name;
   return staticDisplayName(holding.name) || holding.name;
 }
@@ -64,7 +86,7 @@ export function getGrowwUrl(
     }
   }
 
-  const entry = (holding.isin && cache[holding.isin]) || cache[holding.name];
+  const entry = getGrowwCacheEntry(holding, cache);
   const searchId =
     entry?.search_id || entry?.header?.searchId || entry?.searchId;
   const isStockOrEtf =

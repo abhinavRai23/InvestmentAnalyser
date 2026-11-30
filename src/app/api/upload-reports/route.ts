@@ -10,8 +10,9 @@ import {
   extractStatementMetadata,
   isSameStatementGroup
 } from '@/lib/parser';
+import { isTaxReportFile, parseTaxReport, combineTaxReports } from '@/lib/taxParser';
 import { getMFHoldingsData } from '@/lib/dataProvider';
-import { PortfolioData, CustomAsset, Person, Holding } from '@/lib/types';
+import { PortfolioData, CustomAsset, Person, Holding, PersonTaxReport } from '@/lib/types';
 
 function isLocalModeEnabled(): boolean {
   const isDev = process.env.NODE_ENV === 'development';
@@ -39,6 +40,7 @@ export async function POST(request: Request) {
     let savedCount = 0;
     const inMemoryStatements: { ownerId: string; holdings: Holding[] }[] = [];
     const inMemoryCustomAssets: CustomAsset[] = [];
+    const inMemoryTaxReports: Array<NonNullable<ReturnType<typeof parseTaxReport>> & { filename: string }> = [];
     const inMemoryPeopleMap = new Map<string, Person>();
 
     for (const file of files) {
@@ -64,6 +66,9 @@ export async function POST(request: Request) {
             if (Array.isArray(backupData.people)) {
               backupData.people.forEach(p => inMemoryPeopleMap.set(p.id, p));
             }
+            if (Array.isArray(backupData.taxReports)) {
+              // Preserve backup tax reports
+            }
             savedCount++;
             continue;
           }
@@ -84,6 +89,27 @@ export async function POST(request: Request) {
       if (fileNameLower.endsWith('.xlsx') && !file.name.startsWith('~')) {
         const bytes = await file.arrayBuffer();
         const buffer = Buffer.from(bytes);
+
+        // Check if file is a Capital Gains / Tax statement
+        if (isTaxReportFile(file.name, buffer)) {
+          const taxParsed = parseTaxReport(buffer, file.name);
+          if (taxParsed) {
+            if (isLocalMode) {
+              const taxDir = path.join(process.cwd(), 'data', 'tax');
+              if (!fs.existsSync(taxDir)) {
+                fs.mkdirSync(taxDir, { recursive: true });
+              }
+              const filePath = path.join(taxDir, file.name);
+              fs.writeFileSync(filePath, buffer);
+            }
+            inMemoryTaxReports.push({ ...taxParsed, filename: file.name });
+            if (taxParsed.name) {
+              inMemoryPeopleMap.set(taxParsed.name, { id: taxParsed.name, name: taxParsed.name });
+            }
+            savedCount++;
+            continue;
+          }
+        }
 
         // Check if file is a Bank / FD Custom Assets spreadsheet
         const customParsed = parseCustomAssetsExcel(buffer);
@@ -172,6 +198,15 @@ export async function POST(request: Request) {
         ...(responsePortfolio.customAssets || []),
         ...inMemoryCustomAssets
       ];
+    }
+
+    if (responsePortfolio && inMemoryTaxReports.length > 0) {
+      const newlyParsedTax = combineTaxReports(inMemoryTaxReports);
+      const existingTax = responsePortfolio.taxReports || [];
+      const mergedTaxMap = new Map<string, PersonTaxReport>();
+      existingTax.forEach(t => mergedTaxMap.set(t.ownerId.toLowerCase(), t));
+      newlyParsedTax.forEach(t => mergedTaxMap.set(t.ownerId.toLowerCase(), t));
+      responsePortfolio.taxReports = Array.from(mergedTaxMap.values());
     }
 
     return NextResponse.json({

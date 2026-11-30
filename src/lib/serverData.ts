@@ -1,8 +1,38 @@
 import fs from 'fs';
 import path from 'path';
 import { parseExcelStatement, combinePortfolios, extractStatementMetadata, ParsedStatement } from './parser';
-import { PortfolioData } from './types';
+import { parseTaxReport, combineTaxReports } from './taxParser';
+import { PortfolioData, PersonTaxReport } from './types';
 import { getMFHoldingsData } from './dataProvider';
+
+export function getServerTaxReports(): PersonTaxReport[] {
+  const isDev = process.env.NODE_ENV === 'development';
+  const isExplicitlyDisabled = process.env.ENABLE_LOCAL_PORTFOLIO === 'false';
+  const isExplicitlyEnabled = process.env.ENABLE_LOCAL_PORTFOLIO === 'true';
+
+  const shouldLoad = isExplicitlyEnabled || (isDev && !isExplicitlyDisabled);
+  if (!shouldLoad) return [];
+
+  const taxDir = path.join(process.cwd(), 'data', 'tax');
+  if (!fs.existsSync(taxDir)) return [];
+
+  const taxFiles = fs.readdirSync(taxDir).filter(f => f.endsWith('.xlsx') && !f.startsWith('~'));
+  const parsedTaxList: Array<NonNullable<ReturnType<typeof parseTaxReport>> & { filename: string }> = [];
+
+  for (const tFile of taxFiles) {
+    try {
+      const tBuf = fs.readFileSync(path.join(taxDir, tFile));
+      const parsed = parseTaxReport(tBuf, tFile);
+      if (parsed) {
+        parsedTaxList.push({ ...parsed, filename: tFile });
+      }
+    } catch (err) {
+      console.warn(`Could not read tax file ${tFile}:`, err);
+    }
+  }
+
+  return combineTaxReports(parsedTaxList);
+}
 
 export function getServerPortfolioData(): PortfolioData | null {
   // Security guard:
@@ -104,6 +134,16 @@ export function getServerPortfolioData(): PortfolioData | null {
   } catch (e) {
     console.error("Failed to read custom_assets.json", e);
     combined.customAssets = [];
+  }
+
+  // Load Tax Reports from data/tax
+  try {
+    const taxReports = getServerTaxReports();
+    if (taxReports.length > 0) {
+      combined.taxReports = taxReports;
+    }
+  } catch (err) {
+    console.error("Failed to load tax reports in getServerPortfolioData", err);
   }
 
   return combined;

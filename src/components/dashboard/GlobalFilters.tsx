@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Person } from "@/lib/types";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -36,19 +36,23 @@ export function GlobalFilters({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  const sortedPeople = useMemo<Person[]>(() => {
+    return [...people].sort((a, b) => a.name.localeCompare(b.name));
+  }, [people]);
+
   const isAllSelected =
     selectedOwnerIds.includes("ALL") ||
     selectedOwnerIds.length === 0 ||
-    (people.length > 0 && selectedOwnerIds.length === people.length);
+    (sortedPeople.length > 0 && selectedOwnerIds.length === sortedPeople.length);
 
   const getDisplayText = () => {
     if (isAllSelected) return "Entire Family";
     if (selectedOwnerIds.length === 1) {
-      const p = people.find((p) => p.id === selectedOwnerIds[0]);
+      const p = sortedPeople.find((p) => p.id === selectedOwnerIds[0]);
       return p ? p.name : selectedOwnerIds[0];
     }
     const names = selectedOwnerIds
-      .map((id) => people.find((p) => p.id === id)?.name || id)
+      .map((id) => sortedPeople.find((p) => p.id === id)?.name || id)
       .join(", ");
     return names.length > 20 ? `${selectedOwnerIds.length} Members` : names;
   };
@@ -97,7 +101,7 @@ export function GlobalFilters({
         >
           Entire Family
         </button>
-        {people.map((p) => {
+        {sortedPeople.map((p) => {
           const isSelected = !isAllSelected && selectedOwnerIds.length === 1 && selectedOwnerIds[0] === p.id;
           const firstName = p.name.split(" ")[0];
           return (
@@ -161,7 +165,7 @@ export function GlobalFilters({
             <div className="h-px bg-border my-1" />
 
             <div className="max-h-56 overflow-y-auto space-y-0.5">
-              {people.map((p) => {
+              {sortedPeople.map((p) => {
                 const isSelected = !isAllSelected && selectedOwnerIds.includes(p.id);
                 const isSingleSelected = !isAllSelected && selectedOwnerIds.length === 1 && selectedOwnerIds[0] === p.id;
 

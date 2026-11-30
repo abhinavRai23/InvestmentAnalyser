@@ -12,6 +12,7 @@ import { CustomAssetsManager } from "./CustomAssetsManager";
 import { OverlapAnalyzer } from "./OverlapAnalyzer";
 import { RiskAnalyzer } from "./RiskAnalyzer";
 import { ActionCenter } from "./ActionCenter";
+import { TaxAnalyzer } from "./TaxAnalyzer";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
 import { KeyMetrics } from "./dashboard/KeyMetrics";
@@ -23,7 +24,7 @@ import { MarketTicker } from "./MarketTicker";
 import { DemoBanner } from "./DemoBanner";
 import { useGrowwCache } from "@/hooks/useGrowwCache";
 import { Button } from "@/components/ui/button";
-import { RefreshCw, FileSpreadsheet, Sparkles, Download, LogOut, ScrollText } from "lucide-react";
+import { RefreshCw, FileSpreadsheet, Sparkles, Download, LogOut, ScrollText, Receipt } from "lucide-react";
 import { SyncLogsModal } from "./SyncLogsModal";
 
 
@@ -285,6 +286,10 @@ export function Dashboard() {
             {showMfTabs && <TabsTrigger value="mutual-funds" className="flex-1 font-semibold">Mutual Funds</TabsTrigger>}
             <TabsTrigger value="fixed-assets" className="flex-1 font-semibold">Bank, FD & Pension Assets</TabsTrigger>
             {showAction && <TabsTrigger value="action" className="flex-1 font-semibold">Action Center & Risk Hub</TabsTrigger>}
+            <TabsTrigger value="taxes" className="flex-1 font-semibold flex items-center justify-center gap-1.5">
+              <Receipt className="h-4 w-4 text-emerald-500" />
+              <span>Taxes</span>
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="overview" className="space-y-8">
@@ -317,6 +322,9 @@ export function Dashboard() {
           </TabsContent>
           <TabsContent value="action" className="space-y-6">
             <ActionCenter />
+          </TabsContent>
+          <TabsContent value="taxes" className="space-y-6">
+            <TaxAnalyzer />
           </TabsContent>
         </Tabs>
 

@@ -118,7 +118,7 @@ export function ReportUploadModal({ open, onOpenChange }: ReportUploadModalProps
             <span>Import Reports & Assets</span>
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground mt-1">
-            Drag and drop Groww Excel exports (.xlsx), Bank & FD template (.xlsx), or Portfolio Backup (.json) to update your portfolio instantly.
+            Drag and drop Groww Holdings or Capital Gains Excel exports (.xlsx), Bank & FD template (.xlsx), or Portfolio Backup (.json) to update your portfolio instantly.
           </DialogDescription>
         </DialogHeader>
 

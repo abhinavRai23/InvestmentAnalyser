@@ -36,6 +36,7 @@ yarn-error.log*
 
 # personal portfolio data & reports (privacy protection)
 data/reports/*
+data/tax/*
 !data/reports/.gitkeep
 data/*.xlsx
 data/*.db

@@ -401,6 +401,11 @@ export async function POST(request: Request) {
         const cacheIsin = details.isin || holding.isin;
         const now = new Date().toISOString();
 
+        const parsedExp = typeof details.expense_ratio === 'number'
+          ? details.expense_ratio
+          : (details.expense_ratio ? parseFloat(details.expense_ratio) : null);
+        const validExpenseRatio = parsedExp !== null && !isNaN(parsedExp) ? parsedExp : null;
+
         if (cacheIsin) {
           insertCacheStmt.run(
             cacheIsin, cacheIsin, details.scheme_name || holding.name,
@@ -409,7 +414,7 @@ export async function POST(request: Request) {
             details.category || null,
             details.sub_category || null,
             typeof details.groww_rating === 'number' ? details.groww_rating : null,
-            typeof details.expense_ratio === 'number' ? details.expense_ratio : null,
+            validExpenseRatio,
             typeof details.aum === 'number' ? details.aum : null,
             details.exit_load || null,
             details.logo_url || null,
@@ -426,7 +431,7 @@ export async function POST(request: Request) {
           details.category || null,
           details.sub_category || null,
           typeof details.groww_rating === 'number' ? details.groww_rating : null,
-          typeof details.expense_ratio === 'number' ? details.expense_ratio : null,
+          validExpenseRatio,
           typeof details.aum === 'number' ? details.aum : null,
           details.exit_load || null,
           details.logo_url || null,

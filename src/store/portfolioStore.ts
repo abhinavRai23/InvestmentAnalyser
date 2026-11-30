@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { PortfolioData, AssetType, Holding, OwnerBreakdownItem, Person, CustomAsset } from '@/lib/types';
+import { PortfolioData, AssetType, Holding, OwnerBreakdownItem, Person, CustomAsset, PersonTaxReport, TaxSlabConfig } from '@/lib/types';
 import { LiveData } from '@/lib/providers/types';
 import { filterHoldings, calculateMetrics } from '@/lib/engine';
 import { StrategicAssetClass, ProductType } from '@/lib/taxonomy';
@@ -17,9 +17,14 @@ interface PortfolioState {
   isSyncing: boolean;
   lastSynced: string | null;
   stockTargets: Record<string, StockTarget>;
+  taxSlabConfigs: Record<string, TaxSlabConfig>;
+  holdingPeriodTags: Record<string, 'short_term' | 'long_term'>;
   loadStockTargets: () => Promise<void>;
   saveStockTarget: (target: StockTarget) => Promise<void>;
   deleteStockTarget: (key: string) => Promise<void>;
+  setTaxSlabConfig: (personId: string, config: Partial<TaxSlabConfig>) => void;
+  setHoldingPeriodTag: (holdingId: string, tag: 'short_term' | 'long_term') => void;
+  addTaxReports: (reports: PersonTaxReport[]) => void;
   setData: (data: PortfolioData) => void;
   clearPortfolio: () => void;
   exportPortfolioBackup: () => void;
@@ -40,6 +45,48 @@ const STORAGE_KEY = 'investment_analyser_portfolio';
 const LIVE_PRICES_KEY = 'investment_analyser_live_prices';
 const LAST_SYNCED_KEY = 'investment_analyser_last_synced';
 const STOCK_TARGETS_KEY = 'investment_analyser_stock_targets';
+const TAX_SLABS_KEY = 'investment_analyser_tax_slabs';
+const HOLDING_PERIODS_KEY = 'investment_analyser_holding_periods';
+
+function loadStoredHoldingPeriods(): Record<string, 'short_term' | 'long_term'> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(HOLDING_PERIODS_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {
+    console.warn('Failed to load holding periods from localStorage', e);
+  }
+  return {};
+}
+
+function persistHoldingPeriods(tags: Record<string, 'short_term' | 'long_term'>) {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(HOLDING_PERIODS_KEY, JSON.stringify(tags));
+  } catch (e) {
+    console.warn('Failed to persist holding periods to localStorage', e);
+  }
+}
+
+function loadStoredTaxSlabs(): Record<string, TaxSlabConfig> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(TAX_SLABS_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {
+    console.warn('Failed to load tax slabs from localStorage', e);
+  }
+  return {};
+}
+
+function persistTaxSlabs(slabs: Record<string, TaxSlabConfig>) {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(TAX_SLABS_KEY, JSON.stringify(slabs));
+  } catch (e) {
+    console.warn('Failed to persist tax slabs to localStorage', e);
+  }
+}
 
 function loadStoredStockTargets(): Record<string, StockTarget> {
   if (typeof window === 'undefined') return {};
@@ -145,6 +192,45 @@ export const usePortfolioStore = create<PortfolioState>((set, get) => ({
   isSyncing: false,
   lastSynced: loadStoredLastSynced(),
   stockTargets: loadStoredStockTargets(),
+  taxSlabConfigs: loadStoredTaxSlabs(),
+  holdingPeriodTags: loadStoredHoldingPeriods(),
+  setHoldingPeriodTag: (holdingId: string, tag: 'short_term' | 'long_term') => {
+    const updated = {
+      ...get().holdingPeriodTags,
+      [holdingId]: tag,
+      [holdingId.toLowerCase()]: tag,
+    };
+    set({ holdingPeriodTags: updated });
+    persistHoldingPeriods(updated);
+  },
+  setTaxSlabConfig: (personId: string, config: Partial<TaxSlabConfig>) => {
+    const existing = get().taxSlabConfigs[personId] || {
+      personId,
+      approximateIncome: config.slabRate === 0 ? 0 : 1500000,
+      slabRate: config.slabRate ?? 0.30,
+      regime: 'new',
+    };
+    const updated = {
+      ...get().taxSlabConfigs,
+      [personId]: { ...existing, ...config, personId },
+    };
+    set({ taxSlabConfigs: updated });
+    persistTaxSlabs(updated);
+  },
+  addTaxReports: (reports: PersonTaxReport[]) => {
+    const current = get().data;
+    if (!current) return;
+    const existingReports = current.taxReports || [];
+    const reportMap = new Map<string, PersonTaxReport>();
+    existingReports.forEach(r => reportMap.set(r.ownerId.toLowerCase(), r));
+    reports.forEach(r => reportMap.set(r.ownerId.toLowerCase(), r));
+    const updatedData: PortfolioData = {
+      ...current,
+      taxReports: Array.from(reportMap.values()),
+    };
+    set({ data: updatedData });
+    persistPortfolio(updatedData);
+  },
   loadStockTargets: async () => {
     try {
       const res = await fetch('/api/stock-targets');
@@ -792,6 +878,11 @@ export const useFilteredHoldings = () => {
   const enrichedFiltered = filtered.map(h => {
     const live = livePrices[h.id] || (h.isin ? livePrices[h.isin] : undefined) || livePrices[h.name];
     if (live) {
+      // If holding has 0 current value and 0 market price in statement, it is an extinct/zeroed position and must not be resuscitated by live prices
+      if (h.currentValue === 0 && (h.marketPrice === 0 || !h.marketPrice)) {
+        return h;
+      }
+
       const qty = h.quantity ?? (h.marketPrice ? h.currentValue / h.marketPrice : 0);
 
       // NAV Sanity Guard: Reject extreme live price deviations caused by fuzzy scheme mismatch

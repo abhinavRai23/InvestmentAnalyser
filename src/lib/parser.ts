@@ -196,6 +196,21 @@ export function parseExcelStatement(fileBuffer: Buffer, filename: string): Parse
       returnPercentage = investedValue > 0 ? (absoluteReturn / investedValue) * 100 : 0;
     }
 
+    const quantity = parseNumber(getVal("Quantity") || getVal("Units"));
+    if (quantity <= 0) continue;
+
+    const marketPrice = isMF
+      ? (quantity > 0 ? currentValue / quantity : parseNumber(getVal("Closing price")))
+      : parseNumber(getVal("Closing price"));
+    const averagePrice = isMF
+      ? (quantity > 0 ? investedValue / quantity : parseNumber(getVal("Average buy price")))
+      : parseNumber(getVal("Average buy price"));
+
+    // Skip closed, extinguished, or zero-value positions in stock statements (e.g. defunct pre-reconstruction ISINs like old Yes Bank)
+    if (!isMF && marketPrice === 0 && currentValue === 0) {
+      continue;
+    }
+
     const category = getVal("Category") ? String(getVal("Category")) : undefined;
     const subCategory = getVal("Sub-category") ? String(getVal("Sub-category")) : undefined;
     const assetType = inferAssetType(String(name), isMF);
@@ -212,9 +227,9 @@ export function parseExcelStatement(fileBuffer: Buffer, filename: string): Parse
       ownerId,
       name: String(name),
       assetType,
-      quantity: parseNumber(getVal("Quantity") || getVal("Units")),
-      averagePrice: parseNumber(getVal("Average buy price")),
-      marketPrice: parseNumber(getVal("Closing price")),
+      quantity,
+      averagePrice,
+      marketPrice,
       investedValue,
       currentValue,
       absoluteReturn,
@@ -280,7 +295,7 @@ export function combinePortfolios(
   }
 
   return {
-    people: Array.from(peopleMap.values()),
+    people: Array.from(peopleMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
     holdings,
   };
 }

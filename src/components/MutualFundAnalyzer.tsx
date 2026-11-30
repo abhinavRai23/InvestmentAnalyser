@@ -15,7 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useGrowwCache, resolveDisplayName, getGrowwUrl } from "@/hooks/useGrowwCache";
+import { useGrowwCache, resolveDisplayName, getGrowwUrl, getGrowwCacheEntry } from "@/hooks/useGrowwCache";
 
 export function MutualFundAnalyzer() {
   const { data } = usePortfolioStore();
@@ -43,7 +43,7 @@ export function MutualFundAnalyzer() {
 
   const enrichedHoldings = useMemo(() => {
     return mfHoldings.map(h => {
-      const entry = (h.isin && growwCache[h.isin]) || growwCache[h.name];
+      const entry = getGrowwCacheEntry(h, growwCache);
       const subCat = entry?.sub_category || h.subCategory;
       const mainCat = entry?.category || h.category;
       const categoryName = subCat || mainCat || "Uncategorized";
@@ -78,6 +78,10 @@ export function MutualFundAnalyzer() {
       const ret3y = entry?.return_stats?.[0]?.return3y ?? entry?.simple_return?.return3y;
       const ret5y = entry?.return_stats?.[0]?.return5y ?? entry?.simple_return?.return5y;
 
+      const rawExp = entry?.expense_ratio;
+      const parsedExp = typeof rawExp === 'number' ? rawExp : (rawExp ? parseFloat(rawExp) : undefined);
+      const expenseRatio = typeof parsedExp === 'number' && !isNaN(parsedExp) ? parsedExp : 0;
+
       return {
         ...h,
         currentValue: activeCurrentValue,
@@ -86,7 +90,7 @@ export function MutualFundAnalyzer() {
         _growwNav: growwNav,
         _displayName: resolveDisplayName(h, growwCache),
         _rating: entry?.groww_rating || 0,
-        _expense: entry?.expense_ratio || 0,
+        _expense: expenseRatio,
         _ret1d: oneDayPct,
         _oneDayVal: oneDayVal,
         _ret1y: oneYearPct,
@@ -370,7 +374,40 @@ export function MutualFundAnalyzer() {
     }
   ];
 
-  const underlyingData = selectedFund && data?.mfHoldings ? data.mfHoldings[selectedFund.name] : [];
+  const underlyingData = useMemo(() => {
+    if (!selectedFund) return [];
+
+    // 1. Direct match in data.mfHoldings (by statement name or ISIN)
+    if (data?.mfHoldings) {
+      const direct = data.mfHoldings[selectedFund.name] || (selectedFund.isin && data.mfHoldings[selectedFund.isin]);
+      if (direct && direct.length > 0) return direct;
+
+      // 2. Normalized name match in data.mfHoldings
+      const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const targetNorm = norm(selectedFund.name);
+      for (const k of Object.keys(data.mfHoldings)) {
+        if (norm(k) === targetNorm && data.mfHoldings[k]?.length > 0) {
+          return data.mfHoldings[k];
+        }
+      }
+    }
+
+    // 3. Fallback directly to _growwDetails.holdings from cache
+    const cacheHoldings = (selectedFund as any)._growwDetails?.holdings || getGrowwCacheEntry(selectedFund, growwCache)?.holdings;
+    if (Array.isArray(cacheHoldings) && cacheHoldings.length > 0) {
+      return cacheHoldings
+        .filter((h: any) => h && h.company_name)
+        .map((h: any) => ({
+          stockName: String(h.company_name).trim(),
+          sector: String(h.sector_name || "Other").trim(),
+          weight: typeof h.corpus_per === "number" ? h.corpus_per : (parseFloat(h.corpus_per) || 0),
+          instrumentClass: h.instrument_name || h.nature_name || "Equity",
+        }))
+        .filter((h: any) => h.weight > 0);
+    }
+
+    return [];
+  }, [selectedFund, data?.mfHoldings, growwCache]);
 
   const underlyingColumns: ColumnDef<any>[] = [
     {
@@ -432,7 +469,7 @@ export function MutualFundAnalyzer() {
       return {
         name,
         fund,
-        details: fund?._growwDetails || (fund?.isin ? growwCache[fund.isin] : null) || growwCache[name] || null
+        details: fund?._growwDetails || getGrowwCacheEntry({ name, isin: fund?.isin }, growwCache) || null
       };
     });
   }, [selectedForCompare, enrichedHoldings, growwCache]);
@@ -628,6 +665,89 @@ export function MutualFundAnalyzer() {
                     })}
                   </div>
 
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                   {/* Dropdown for All Categories */}
                   <Select
                     value={selectedCat}
@@ -649,6 +769,89 @@ export function MutualFundAnalyzer() {
                     </SelectContent>
                   </Select>
                 </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               )}
 
               <div className="flex items-center gap-4 text-xs md:text-sm shrink-0 ml-auto">
@@ -656,11 +859,177 @@ export function MutualFundAnalyzer() {
                   <span className="text-muted-foreground block text-[10px] font-bold uppercase tracking-wider">Invested</span>
                   <span className="font-semibold text-foreground font-mono">{formatCurrency(groupInvested)}</span>
                 </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="h-6 w-px bg-border my-auto"></div>
                 <div>
                   <span className="text-muted-foreground block text-[10px] font-bold uppercase tracking-wider">Current Value</span>
                   <span className="font-semibold text-foreground font-mono">{formatCurrency(groupTotal)}</span>
                 </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="h-6 w-px bg-border my-auto"></div>
                 <div>
                   <span className="text-muted-foreground block text-[10px] font-bold uppercase tracking-wider">Returns</span>
@@ -668,6 +1037,89 @@ export function MutualFundAnalyzer() {
                     {groupGain >= 0 ? '+' : ''}{groupReturnPct.toFixed(2)}%
                   </span>
                 </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -697,7 +1149,173 @@ export function MutualFundAnalyzer() {
                     <Badge variant="outline">{selectedFund.strategicAssetClass}</Badge>
                     {selectedFund.amc && <Badge variant="outline">AMC: {selectedFund.amc}</Badge>}
                   </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <a
                   href={getGrowwUrl(selectedFund, growwCache)}
                   target="_blank"
@@ -716,23 +1334,438 @@ export function MutualFundAnalyzer() {
                     <span className="text-sm font-medium text-muted-foreground mb-1">Invested Value</span>
                     <span className="text-2xl font-bold">{formatCurrency(selectedFund.investedValue)}</span>
                   </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                   <div className="p-4 rounded-lg bg-muted/50 border flex flex-col">
                     <span className="text-sm font-medium text-muted-foreground mb-1">Current Value</span>
                     <span className="text-2xl font-bold">{formatCurrency(selectedFund.currentValue)}</span>
                   </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                   <div className="p-4 rounded-lg bg-muted/50 border flex flex-col">
                     <span className="text-sm font-medium text-muted-foreground mb-1">Total Gain</span>
                     <span className={`text-2xl font-bold ${selectedFund.absoluteReturn >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
                       {selectedFund.absoluteReturn >= 0 ? "+" : ""}{formatCurrency(selectedFund.absoluteReturn)}
                     </span>
                   </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                   <div className="p-4 rounded-lg bg-muted/50 border flex flex-col">
                     <span className="text-sm font-medium text-muted-foreground mb-1">XIRR</span>
                     <span className={`text-2xl font-bold ${selectedFund.xirr && selectedFund.xirr >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
                       {selectedFund.xirr ? `${selectedFund.xirr.toFixed(2)}%` : "-"}
                     </span>
                   </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Family Ownership Breakdown */}
                 {selectedFund.owners && selectedFund.owners.length > 0 && (
@@ -745,6 +1778,89 @@ export function MutualFundAnalyzer() {
                         {selectedFund.owners.length} Family Member{selectedFund.owners.length > 1 ? "s" : ""}
                       </span>
                     </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                       {selectedFund.owners.map((owner, idx) => (
                         <div key={`${owner.ownerId}-${idx}`} className="p-3.5 rounded-lg border bg-card flex flex-col justify-between shadow-xs">
@@ -754,14 +1870,429 @@ export function MutualFundAnalyzer() {
                               {owner.percentage.toFixed(1)}% Share
                             </Badge>
                           </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                           <div className="flex justify-between items-baseline text-xs text-muted-foreground mt-1">
                             <span>Invested: {formatCurrency(owner.investedValue)}</span>
                             <span className="font-bold text-foreground text-sm">{formatCurrency(owner.currentValue)}</span>
                           </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                         </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                       ))}
                     </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
+                )}
+                  </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 )}
 
                 {/* Holdings Table */}
@@ -779,8 +2310,174 @@ export function MutualFundAnalyzer() {
                       <p className="text-muted-foreground">No holding data available for this fund.</p>
                       <p className="text-sm text-muted-foreground mt-1">Make sure you have run the holdings scraper.</p>
                     </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                   )}
                 </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -819,10 +2516,342 @@ export function MutualFundAnalyzer() {
                             {item.percentage > 40 ? "High Overlap" : item.percentage > 20 ? "Moderate Overlap" : "Low Overlap"}
                           </span>
                         </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
                       </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+                      </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                     ))}
                   </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               )}
 
               {/* Multi-Column Side-by-Side Comparison Table */}
@@ -839,6 +2868,89 @@ export function MutualFundAnalyzer() {
                             )}
                             <span className="line-clamp-2">{item.fund?._displayName || item.name}</span>
                           </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                         </TableHead>
                       ))}
                     </TableRow>
@@ -864,6 +2976,89 @@ export function MutualFundAnalyzer() {
                               <span className="font-bold">{formatCurrency(item.fund.currentValue)}</span>
                               <span className="text-xs text-muted-foreground">Invested: {formatCurrency(item.fund.investedValue)}</span>
                             </div>
+
+                {/* Fund Facts & Performance */}
+                {((selectedFund as any)._growwDetails || (selectedFund as any)._rating > 0 || (selectedFund as any)._expense > 0) && (
+                  <div className="p-4 rounded-xl border bg-card space-y-4 shadow-xs">
+                    <div className="flex items-center justify-between border-b pb-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <ScrollText className="h-3.5 w-3.5 text-indigo-500" /> Fund Facts & Performance (Groww)
+                      </h4>
+                      {(selectedFund as any)._rating > 0 && (
+                        <span className="font-semibold text-yellow-500 text-sm">
+                          {(selectedFund as any)._rating} ★ Groww Rating
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 text-sm">
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Expense Ratio</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._expense > 0 ? `${(selectedFund as any)._expense}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Latest NAV</span>
+                        <span className="font-bold font-mono text-foreground">
+                          {(selectedFund as any)._growwNav ? `₹${(selectedFund as any)._growwNav.toFixed(2)}` : "-"}
+                        </span>
+                        {(selectedFund as any)._growwDetails?.nav_date && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            {new Date((selectedFund as any)._growwDetails.nav_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1-Day Change</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1d && (selectedFund as any)._ret1d >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1d !== undefined ? `${(selectedFund as any)._ret1d >= 0 ? "+" : ""}${(selectedFund as any)._ret1d.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">1Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret1y && (selectedFund as any)._ret1y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret1y !== undefined ? `${(selectedFund as any)._ret1y >= 0 ? "+" : ""}${(selectedFund as any)._ret1y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">3Y Return</span>
+                        <span className={`font-bold text-xs ${(selectedFund as any)._ret3y && (selectedFund as any)._ret3y >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                          {(selectedFund as any)._ret3y > 0 ? `+${(selectedFund as any)._ret3y.toFixed(2)}%` : "-"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-muted/40 flex flex-col">
+                        <span className="text-xs text-muted-foreground">Fund Size (AUM)</span>
+                        <span className="font-bold text-foreground">
+                          {(selectedFund as any)._aum ? `₹${Number((selectedFund as any)._aum).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr` : "-"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {((selectedFund as any)._growwDetails?.benchmark_name || (selectedFund as any)._growwDetails?.fund_manager || (selectedFund as any)._exitLoad) && (
+                      <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-muted-foreground">
+                        {(selectedFund as any)._growwDetails?.benchmark_name && (
+                          <div>
+                            <span className="font-medium text-foreground">Benchmark: </span>
+                            {(selectedFund as any)._growwDetails.benchmark_name}
+                          </div>
+                        )}
+                        {(selectedFund as any)._growwDetails?.fund_manager && (
+                          <div>
+                            <span className="font-medium text-foreground">Manager: </span>
+                            {(selectedFund as any)._growwDetails.fund_manager}
+                          </div>
+                        )}
+                        {(selectedFund as any)._exitLoad && (
+                          <div>
+                            <span className="font-medium text-foreground">Exit Load: </span>
+                            {(selectedFund as any)._exitLoad}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                           ) : "-"}
                         </TableCell>
                       ))}
