@@ -59,13 +59,10 @@ export function Dashboard() {
     setIsSyncingCombined(true);
     try {
       const holdingsToSync = data.holdings.map(h => ({ name: h.name, isin: h.isin, assetType: h.assetType }));
-      // Execute both API calls in parallel:
-      // 1. Live stock prices & MF NAVs (/api/enrich via syncLivePrices)
-      // 2. Groww fund intelligence & scheme metadata (/api/groww/sync via syncGroww)
-      await Promise.all([
-        syncLivePrices(),
-        syncGroww(holdingsToSync)
-      ]);
+      // Execute Groww sync first so fresh MF NAVs & 1D returns are persisted to SQLite,
+      // then run /api/enrich so livePrices receives updated cache & Yahoo stock quotes cleanly.
+      await syncGroww(holdingsToSync);
+      await syncLivePrices();
     } catch (err) {
       console.error("Error executing combined parallel sync", err);
     } finally {

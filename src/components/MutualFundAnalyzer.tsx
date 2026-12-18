@@ -37,7 +37,7 @@ export function MutualFundAnalyzer() {
   }, [holdings]);
 
   const handleSyncGroww = () => {
-    const toSync = mfHoldings.map(h => ({ name: h.name, isin: h.isin }));
+    const toSync = mfHoldings.map(h => ({ name: h.name, isin: h.isin, assetType: h.assetType }));
     sync(toSync);
   };
 

@@ -152,6 +152,7 @@ export interface TaxSlabConfig {
   deductions80D?: number; // Old regime
   apply87ARebate?: boolean; // Section 87A rebate
   basicExemptionLimit?: number; // e.g. 400000 for FY 2026-27 or 300000
+  advanceTaxPaid?: number; // Advance tax / TDS already paid for this FY
 }
 
 export interface PortfolioData {

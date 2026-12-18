@@ -1,20 +1,26 @@
 import { describe, it, expect } from 'vitest';
 import {
   calculatePersonTaxLiability,
+  combineFamilyTaxLiability,
   getSlabRateFromIncome,
+  computeProgressiveSlabTax,
   getHoldingPeriodTag,
   isEligibleEquityAsset,
+  aggregateRealizedTrades,
 } from './taxEngine';
-import { PersonTaxReport, Holding } from './types';
+import { PersonTaxReport, Holding, TradeTransaction } from './types';
 
 describe('Tax Engine', () => {
-  it('correctly determines slab rate under New Tax Regime', () => {
-    expect(getSlabRateFromIncome(250000, 'new')).toBe(0);
-    expect(getSlabRateFromIncome(600000, 'new')).toBe(0.05);
-    expect(getSlabRateFromIncome(900000, 'new')).toBe(0.10);
-    expect(getSlabRateFromIncome(1100000, 'new')).toBe(0.15);
-    expect(getSlabRateFromIncome(1400000, 'new')).toBe(0.20);
-    expect(getSlabRateFromIncome(2000000, 'new')).toBe(0.30);
+  it('correctly determines slab rate under FY 2026-27 New Tax Regime', () => {
+    expect(getSlabRateFromIncome(350000, 'new', 'FY 2026-27')).toBe(0);
+    expect(getSlabRateFromIncome(600000, 'new', 'FY 2026-27')).toBe(0.05);
+    expect(getSlabRateFromIncome(1100000, 'new', 'FY 2026-27')).toBe(0.10);
+    expect(getSlabRateFromIncome(1400000, 'new', 'FY 2026-27')).toBe(0.15);
+    expect(getSlabRateFromIncome(1800000, 'new', 'FY 2026-27')).toBe(0.20);
+    expect(getSlabRateFromIncome(2200000, 'new', 'FY 2026-27')).toBe(0.25);
+    expect(getSlabRateFromIncome(2600000, 'new', 'FY 2026-27')).toBe(0.30);
+    // Legacy FY 2024-25 brackets still supported
+    expect(getSlabRateFromIncome(1100000, 'new', 'FY 2024-25')).toBe(0.15);
   });
 
   it('exempts LTCG up to ₹1,25,000 and taxes only excess above limit at 12.5%', () => {
@@ -550,6 +556,7 @@ describe('Tax Engine', () => {
     };
 
     // Case 1: Akanksha with detailed salary of ₹6,00,000 and ₹10,000 interest
+    // Total taxable income = 5,35,000 + 1,15,141.46 + 75,391.82 + 42,991.12 + 4,704.48 = ₹7,73,228.88 <= ₹12L (Sec 87A eligible!)
     const res = calculatePersonTaxLiability(mockReport, {
       personId: 'Akanksha',
       annualSalary: 600000,
@@ -565,26 +572,37 @@ describe('Tax Engine', () => {
     expect(res.taxableEquityLTCG).toBe(0);
     expect(res.taxOnEquityLTCG).toBe(0);
 
-    // 2. Gold LTCG (₹75,391.82) is taxed under Section 112 @ 12.5% WITHOUT exemption
+    // 2. Gold LTCG (₹75,391.82) is taxed under Section 112 @ 12.5% WITHOUT exemption (87A cannot offset special-rate 112 gains)
     expect(res.goldLTCG).toBeCloseTo(75391.82, 1);
     expect(res.taxOnGoldLTCG).toBeCloseTo(75391.82 * 0.125, 2); // 9,423.98
 
-    // 3. Equity STCG: 4,704.48 * 20% = 940.90
+    // 3. Equity STCG: 4,704.48 * 20% = 940.90 (87A cannot offset special-rate 111A gains)
     expect(res.taxOnEquitySTCG).toBeCloseTo(4704.48 * 0.20, 2);
 
-    // 4. Net Taxable Normal Income: 6,00,000 - 75,000 + 10,000 = 5,35,000 (87A rebate applies to salary!)
+    // 4. Net Taxable Normal Income: 6,00,000 - 75,000 + 10,000 = 5,35,000 (Total income 7.73L <= 12L -> 87A rebate eliminates normal slab tax!)
     expect(res.taxableNormalIncome).toBe(535000);
     expect(res.is87ARebateEligible).toBe(true);
     expect(res.slabRate).toBe(0.05);
 
-    // 5. Debt STCG taxed at 5% slab rate (instead of 30%!)
-    // Total debt = 46,849.60 + 68,291.86 = 115,141.46
-    // Tax at 5% = 5,757.07
-    expect(res.taxOnDebtSTCG).toBeCloseTo(115141.46 * 0.05, 2);
+    // 5. Debt STCG (Sec 50AA) is normal slab-rate income -> wiped out by Section 87A rebate when total income <= ₹12L!
+    expect(res.taxOnDebtSTCG).toBe(0);
 
-    // 6. Total tax before cess = 940.90 (Equity STCG) + 9423.98 (Gold LTCG) + 5757.07 (Debt) = 16,121.95
-    expect(res.totalTaxBeforeCess).toBeCloseTo(940.90 + 9423.98 + 5757.07, 1);
-    expect(res.totalTaxPayable).toBeCloseTo((940.90 + 9423.98 + 5757.07) * 1.04, 1);
+    // 6. Total tax before cess = 940.90 (Equity STCG) + 9423.98 (Gold LTCG) = 10,364.88
+    expect(res.totalTaxBeforeCess).toBeCloseTo(940.90 + 9423.98, 1);
+    expect(res.totalTaxPayable).toBeCloseTo((940.90 + 9423.98) * 1.04, 1);
+
+    // Case 2: When Salary is ₹15,00,000 (Net = ₹14,25,000 > ₹12L), NO 87A rebate applies and Debt STCG is taxed at 15% (12L-16L slab)
+    const highSalRes = calculatePersonTaxLiability(mockReport, {
+      personId: 'Akanksha',
+      annualSalary: 1500000,
+      standardDeduction: 75000,
+      interestIncome: 10000,
+      regime: 'new',
+      approximateIncome: 1435000,
+      slabRate: 0.15,
+    });
+    expect(highSalRes.is87ARebateEligible).toBe(false);
+    expect(highSalRes.taxOnDebtSTCG).toBeCloseTo(115141.46 * 0.15, 2);
   });
 
   describe('Unexhausted Basic Exemption Limit Shortfall Adjustment (Sec 112, 112A, 111A)', () => {
@@ -775,6 +793,231 @@ describe('Tax Engine', () => {
       expect(res.taxableEquitySTCG).toBe(0);
       expect(res.taxOnEquitySTCG).toBe(0);
       expect(res.totalTaxPayable).toBe(0);
+    });
+
+    it('accumulates multiple SIP/sell lots of the same mutual fund into one summary entry', () => {
+      const sipLots: TradeTransaction[] = Array.from({ length: 12 }, (_, i) => {
+        const month = String(i + 1).padStart(2, '0');
+        return {
+          id: `lot-${i + 1}`,
+          name: 'Parag Parikh Flexi Cap Fund Direct Growth',
+          isin: '122639',
+          category: 'Equity',
+          tradeType: i < 8 ? 'long_term' : 'short_term',
+          assetType: 'mutual_fund',
+          quantity: 10,
+          buyDate: `2025-${month}-10`,
+          buyPrice: 70 + i,
+          buyValue: (70 + i) * 10,
+          sellDate: '2026-11-15',
+          sellPrice: 90,
+          sellValue: 900,
+          realizedPnL: 900 - (70 + i) * 10,
+          returnPercentage: ((90 - (70 + i)) / (70 + i)) * 100,
+        };
+      });
+
+      const stockTrade: TradeTransaction = {
+        id: 'stock-1',
+        name: 'YES BANK',
+        isin: 'INE528G01035',
+        category: 'Equity',
+        tradeType: 'long_term',
+        assetType: 'stock',
+        quantity: 100,
+        buyDate: '2023-05-01',
+        buyPrice: 15,
+        buyValue: 1500,
+        sellDate: '2026-12-01',
+        sellPrice: 25,
+        sellValue: 2500,
+        realizedPnL: 1000,
+        returnPercentage: 66.67,
+      };
+
+      const grouped = aggregateRealizedTrades([...sipLots, stockTrade]);
+      expect(grouped.length).toBe(2);
+
+      // Sorted by latest sellDate desc: YES BANK (2026-12-01), then Parag Parikh (2026-11-15)
+      expect(grouped[0].name).toBe('YES BANK');
+      expect(grouped[0].lots.length).toBe(1);
+
+      const mfGroup = grouped[1];
+      expect(mfGroup.name).toBe('Parag Parikh Flexi Cap Fund Direct Growth');
+      expect(mfGroup.lots.length).toBe(12);
+      expect(mfGroup.totalQuantity).toBe(120);
+      // Sum of (70..81)*10 = 12 * 75.5 * 10 = 9060
+      expect(mfGroup.totalBuyValue).toBe(9060);
+      expect(mfGroup.totalSellValue).toBe(10800);
+      expect(mfGroup.totalRealizedPnL).toBe(1740);
+      expect(mfGroup.returnPercentage).toBeCloseTo((1740 / 9060) * 100, 4);
+      expect(mfGroup.hasLongTerm).toBe(true);
+      expect(mfGroup.hasShortTerm).toBe(true);
+      expect(mfGroup.earliestBuyDate).toBe('2025-01-10');
+      expect(mfGroup.latestSellDate).toBe('2026-11-15');
+    });
+
+    it('computes progressive FY 2026-27 slab tax when salary is ₹0 and Debt STCG exceeds ₹12L', () => {
+      const debtReport: PersonTaxReport = {
+        ownerId: 'DebtInvestor',
+        ownerName: 'Debt Investor',
+        financialYear: 'FY 2026-27',
+        summary: {
+          equitySTCG: 0,
+          equityLTCG: 0,
+          goldSTCG: 0,
+          goldLTCG: 0,
+          debtSpecifiedSTCG: 1500000, // ₹15L Debt STCG -> exceeds ₹12L 87A rebate limit
+          debtSpecifiedLTCG: 0,
+          debtUnspecifiedSTCG: 0,
+          debtUnspecifiedLTCG: 0,
+          intradayPnL: 0,
+          dividends: 0,
+          buybackPnL: 0,
+          totalRealizedPnL: 1500000,
+        },
+        charges: {
+          exchangeCharges: 0, sebiCharges: 0, stt: 0, stampDuty: 0, ipftCharges: 0,
+          brokerage: 0, cdslDpCharges: 0, growwDpCharges: 0, pledgeCharges: 0, unpledgeCharges: 0, gst: 0, totalCharges: 0,
+        },
+        trades: [],
+      };
+
+      const res = calculatePersonTaxLiability(debtReport, {
+        personId: 'DebtInvestor',
+        annualSalary: 0,
+        interestIncome: 0,
+        regime: 'new',
+        approximateIncome: 0,
+        slabRate: 0,
+      });
+
+      // Progressive FY 2026-27 tax on ₹15L:
+      // 0-4L: 0, 4-8L: 20,000, 8-12L: 40,000, 12-15L: 45,000 => ₹1,05,000 + 4% cess = ₹1,09,200
+      expect(computeProgressiveSlabTax(1500000, 'new', 'FY 2026-27')).toBe(105000);
+      expect(res.is87ARebateEligible).toBe(false);
+      expect(res.taxOnDebtSTCG).toBe(105000);
+      expect(res.totalTaxPayable).toBe(109200);
+    });
+
+    it('applies Section 70 intra-head loss set-off (STCL offsets STCG & LTCG; LTCL offsets only LTCG) and optimal BEL order', () => {
+      const lossOffsetReport: PersonTaxReport = {
+        ownerId: 'LossTester',
+        ownerName: 'Loss Tester',
+        financialYear: 'FY 2026-27',
+        summary: {
+          equitySTCG: 200000,
+          equityLTCG: 150000,
+          goldSTCG: 0,
+          goldLTCG: 100000,
+          debtSpecifiedSTCG: -50000, // STCL of ₹50k -> should offset 20% Equity STCG first!
+          debtSpecifiedLTCG: 0,
+          debtUnspecifiedSTCG: 0,
+          debtUnspecifiedLTCG: 0,
+          intradayPnL: 0,
+          dividends: 0,
+          buybackPnL: 0,
+          totalRealizedPnL: 400000,
+        },
+        charges: {
+          exchangeCharges: 0, sebiCharges: 0, stt: 0, stampDuty: 0, ipftCharges: 0,
+          brokerage: 0, cdslDpCharges: 0, growwDpCharges: 0, pledgeCharges: 0, unpledgeCharges: 0, gst: 0, totalCharges: 0,
+        },
+        trades: [],
+      };
+
+      const res = calculatePersonTaxLiability(lossOffsetReport, {
+        personId: 'LossTester',
+        annualSalary: 2500000,
+        standardDeduction: 75000,
+        regime: 'new',
+        approximateIncome: 2425000,
+        slabRate: 0.30,
+      });
+
+      // STCL ₹50k offsets Debt? No, when slabRate 30% > 20%, netDebtSTCG is 0 anyway, so STCL offsets Equity STCG (200k - 50k = 150k)!
+      expect(res.taxableEquitySTCG).toBe(150000);
+      expect(res.taxOnEquitySTCG).toBe(30000);
+      expect(res.taxOnGoldLTCG).toBe(12500);
+      expect(res.taxOnEquityLTCG).toBe(25000 * 0.125); // 3125
+      expect(res.carryForwardSTCL).toBe(0);
+
+      // Verify LTCL does NOT offset STCG (carries forward instead)
+      const ltclOnlyReport: PersonTaxReport = {
+        ...lossOffsetReport,
+        summary: {
+          ...lossOffsetReport.summary,
+          equitySTCG: 100000,
+          equityLTCG: -60000,
+          goldLTCG: 0,
+          debtSpecifiedSTCG: 0,
+          totalRealizedPnL: 40000,
+        },
+      };
+      const resLtcl = calculatePersonTaxLiability(ltclOnlyReport, {
+        personId: 'LossTester',
+        annualSalary: 2500000,
+        standardDeduction: 75000,
+        regime: 'new',
+        approximateIncome: 2425000,
+        slabRate: 0.30,
+      });
+      expect(resLtcl.taxOnEquitySTCG).toBe(20000); // LTCL cannot reduce STCG
+      expect(resLtcl.carryForwardLTCL).toBe(60000);
+    });
+
+    it('deducts advanceTaxPaid into netTaxPayable and computes refundDue when overpaid', () => {
+      const report: PersonTaxReport = {
+        ownerId: 'TaxPayer',
+        ownerName: 'Tax Payer',
+        financialYear: 'FY 2026-27',
+        summary: {
+          equitySTCG: 30000, // 20% + 4% cess = ₹6,240
+          equityLTCG: 0,
+          debtSpecifiedSTCG: 0,
+          debtSpecifiedLTCG: 0,
+          debtUnspecifiedSTCG: 0,
+          debtUnspecifiedLTCG: 0,
+          intradayPnL: 0,
+          dividends: 0,
+          buybackPnL: 0,
+          totalRealizedPnL: 30000,
+        },
+        charges: {
+          exchangeCharges: 0, sebiCharges: 0, stt: 0, stampDuty: 0, ipftCharges: 0,
+          brokerage: 0, cdslDpCharges: 0, growwDpCharges: 0, pledgeCharges: 0, unpledgeCharges: 0, gst: 0, totalCharges: 0,
+        },
+        trades: [],
+      };
+
+      const partial = calculatePersonTaxLiability(report, {
+        personId: 'TaxPayer',
+        approximateIncome: 2500000,
+        slabRate: 0.30,
+        regime: 'new',
+        advanceTaxPaid: 4000,
+      });
+      expect(partial.totalTaxPayable).toBe(6240);
+      expect(partial.advanceTaxPaid).toBe(4000);
+      expect(partial.netTaxPayable).toBe(2240);
+      expect(partial.refundDue).toBe(0);
+
+      const overpaid = calculatePersonTaxLiability(report, {
+        personId: 'TaxPayer',
+        approximateIncome: 2500000,
+        slabRate: 0.30,
+        regime: 'new',
+        advanceTaxPaid: 8000,
+      });
+      expect(overpaid.totalTaxPayable).toBe(6240);
+      expect(overpaid.netTaxPayable).toBe(0);
+      expect(overpaid.refundDue).toBe(1760);
+
+      const family = combineFamilyTaxLiability([partial, overpaid]);
+      expect(family.totalTaxPayable).toBe(12480);
+      expect(family.totalAdvanceTaxPaid).toBe(12000);
+      expect(family.totalNetTaxPayable).toBe(2240);
+      expect(family.totalRefundDue).toBe(1760);
     });
   });
 });

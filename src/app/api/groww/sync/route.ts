@@ -8,16 +8,30 @@ export const KNOWN_MF_SEARCH_ID_MAP: Record<string, string> = {
   "Aditya Birla Sun Life Short Term Direct Fund Direct Growth": "aditya-birla-sun-life-short-term-direct-fund-direct-growth",
   "JM Large Cap Fund Direct Plan Growth": "jm-equity-direct-growth",
   "Nippon India Index Fund BSE Sensex Plan Direct Growth": "nippon-india-index-fund-bse-sensex-plan-direct-growth",
+  "Kotak Gold Fund Direct Growth": "kotak-gold-fund-direct-growth",
+  "Axis Gold Direct Plan Growth": "axis-gold-fund-direct-growth",
+  "HDFC Gold ETF Fund of Fund Direct Plan Growth": "hdfc-gold-etf-fund-of-fund-direct-plan-growth",
+  "SBI Gold Direct Plan Growth": "sbi-gold-fund-direct-growth",
 };
 
-const MODIFIER_WORDS = ['ultra', 'mid', 'small', 'next', 'overnight', 'liquid', 'arbitrage', 'hybrid', 'dynamic'];
+const MODIFIER_WORDS = ['ultra', 'mid', 'small', 'next', 'overnight', 'liquid', 'arbitrage', 'hybrid', 'dynamic', 'world', 'global', 'international'];
+
+function normalizeSchemeKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
 
 /** Groww mutual-fund / ETF scheme search + details fetch.
  *  Only call this for mutual_fund and ETF asset types — NOT for raw stocks or SGBs. */
-async function fetchGrowwDetails(holdingName: string, isin?: string): Promise<{ data: any; debugInfo: any } | null> {
+async function fetchGrowwDetails(
+  holdingName: string,
+  isin?: string,
+  assetType?: string,
+  cachedSearchId?: string
+): Promise<{ data: any; debugInfo: any } | null> {
   const debug: any = {
     holdingName,
     isin,
+    assetType,
     searchAttempts: [],
     searchIdFound: null,
     detailsUrl: null,
@@ -26,13 +40,24 @@ async function fetchGrowwDetails(holdingName: string, isin?: string): Promise<{ 
   };
 
   const nameLower = holdingName.toLowerCase();
-  const isMfScheme = nameLower.includes('direct') || nameLower.includes('growth') || nameLower.includes('plan') || nameLower.includes('fund');
-  const isEtf = nameLower.includes('etf') && !nameLower.includes('fund of fund') && !nameLower.includes('fof');
+  const isEtf =
+    assetType === 'etf' ||
+    (assetType !== 'mutual_fund' &&
+      nameLower.includes('etf') &&
+      !nameLower.includes('fund of fund') &&
+      !nameLower.includes('fof'));
+  const isMfScheme =
+    assetType === 'mutual_fund' ||
+    (!isEtf &&
+      (nameLower.includes('direct') ||
+        nameLower.includes('growth') ||
+        nameLower.includes('plan') ||
+        nameLower.includes('fund')));
 
   try {
     let candidateList: any[] = [];
 
-    // Direct search ID override for known ambiguous schemes
+    // Direct search ID override for known ambiguous schemes or Groww search gaps
     if (KNOWN_MF_SEARCH_ID_MAP[holdingName]) {
       candidateList.push({
         search_id: KNOWN_MF_SEARCH_ID_MAP[holdingName],
@@ -40,6 +65,13 @@ async function fetchGrowwDetails(holdingName: string, isin?: string): Promise<{ 
         title: holdingName,
       });
       debug.searchAttempts.push({ attempt: 0, type: 'KnownOverride', searchId: KNOWN_MF_SEARCH_ID_MAP[holdingName] });
+    } else if (cachedSearchId) {
+      candidateList.push({
+        search_id: cachedSearchId,
+        entity_type: isEtf ? 'ETF' : 'Scheme',
+        title: holdingName,
+      });
+      debug.searchAttempts.push({ attempt: 0, type: 'CachedSearchId', searchId: cachedSearchId });
     }
 
     const scoreCandidate = (candidate: any) => {
@@ -76,15 +108,29 @@ async function fetchGrowwDetails(holdingName: string, isin?: string): Promise<{ 
 
     const getCandidates = (results: any[]) => {
       if (!results || results.length === 0) return [];
-      
+
       const filtered = results.filter((item: any) => {
         if (isEtf) return item.entity_type === 'ETF';
         if (isMfScheme) return item.entity_type === 'Scheme';
         return item.entity_type === 'Scheme' || item.entity_type === 'ETF';
       });
 
+      // Strictly respect asset class boundary: never match an ETF or Stock when looking up an MF Scheme
+      if ((isEtf || isMfScheme) && filtered.length === 0) {
+        return [];
+      }
+
       const pool = filtered.length > 0 ? filtered : results;
       return [...pool].sort((a, b) => scoreCandidate(b) - scoreCandidate(a));
+    };
+
+    const fetchJson = async (url: string) => {
+      const res = await fetch(url, {
+        headers: { 'Accept': 'application/json, text/plain, */*', 'User-Agent': 'Mozilla/5.0' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(8000),
+      });
+      return res;
     };
 
     // ATTEMPT 1: Search by ISIN
@@ -92,10 +138,7 @@ async function fetchGrowwDetails(holdingName: string, isin?: string): Promise<{ 
       const isinUrl = `https://groww.in/v1/api/search/v3/query/global/st_p_query?page=0&query=${encodeURIComponent(isin)}&size=5&web=true`;
       debug.searchAttempts.push({ attempt: 1, type: 'ISIN', query: isin, url: isinUrl });
 
-      const searchRes = await fetch(isinUrl, {
-        headers: { 'Accept': 'application/json, text/plain, */*', 'User-Agent': 'Mozilla/5.0' },
-        redirect: 'follow'
-      });
+      const searchRes = await fetchJson(isinUrl);
       const searchData = searchRes.ok ? await searchRes.json() : null;
       candidateList = getCandidates(searchData?.data?.content || []);
     }
@@ -105,10 +148,7 @@ async function fetchGrowwDetails(holdingName: string, isin?: string): Promise<{ 
       const nameUrl = `https://groww.in/v1/api/search/v3/query/global/st_p_query?page=0&query=${encodeURIComponent(holdingName)}&size=5&web=true`;
       debug.searchAttempts.push({ attempt: 2, type: 'Name', query: holdingName, url: nameUrl });
 
-      const searchRes = await fetch(nameUrl, {
-        headers: { 'Accept': 'application/json, text/plain, */*', 'User-Agent': 'Mozilla/5.0' },
-        redirect: 'follow'
-      });
+      const searchRes = await fetchJson(nameUrl);
       const searchData = searchRes.ok ? await searchRes.json() : null;
       candidateList = getCandidates(searchData?.data?.content || []);
     }
@@ -125,12 +165,38 @@ async function fetchGrowwDetails(holdingName: string, isin?: string): Promise<{ 
         const cleanUrl = `https://groww.in/v1/api/search/v3/query/global/st_p_query?page=0&query=${encodeURIComponent(cleanedName)}&size=5&web=true`;
         debug.searchAttempts.push({ attempt: 3, type: 'CleanedName', query: cleanedName, url: cleanUrl });
 
-        const searchRes = await fetch(cleanUrl, {
-          headers: { 'Accept': 'application/json, text/plain, */*', 'User-Agent': 'Mozilla/5.0' },
-          redirect: 'follow'
-        });
+        const searchRes = await fetchJson(cleanUrl);
         const searchData = searchRes.ok ? await searchRes.json() : null;
         candidateList = getCandidates(searchData?.data?.content || []);
+      }
+    }
+
+    // ATTEMPT 4: Direct Groww scheme slug probe for MFs omitted by global search (e.g. Gold FoFs)
+    if (candidateList.length === 0 && isMfScheme && !isEtf) {
+      const toSlug = (s: string) =>
+        s
+          .toLowerCase()
+          .replace(/&/g, 'and')
+          .replace(/\bdirectgrowth\b/g, 'direct growth')
+          .replace(/[^a-z0-9\s-]/g, '')
+          .trim()
+          .replace(/\s+/g, '-');
+
+      const baseSlug = toSlug(holdingName);
+      const noPlanSlug = toSlug(holdingName.replace(/\bplan\b/gi, ''));
+      const fundInsertedSlug = !nameLower.includes('fund')
+        ? toSlug(holdingName.replace(/\bdirect\b/gi, 'Fund Direct').replace(/\bplan\b/gi, ''))
+        : '';
+
+      const slugCandidates = Array.from(new Set([baseSlug, noPlanSlug, fundInsertedSlug].filter(Boolean)));
+      debug.searchAttempts.push({ attempt: 4, type: 'SlugProbe', slugs: slugCandidates });
+
+      for (const slug of slugCandidates) {
+        candidateList.push({
+          search_id: slug,
+          entity_type: 'Scheme',
+          title: holdingName,
+        });
       }
     }
 
@@ -153,10 +219,7 @@ async function fetchGrowwDetails(holdingName: string, isin?: string): Promise<{ 
 
       debug.detailsUrl = detailsUrl;
 
-      const detailsRes = await fetch(detailsUrl, {
-        headers: { 'Accept': 'application/json, text/plain, */*', 'User-Agent': 'Mozilla/5.0' },
-        redirect: 'follow'
-      });
+      const detailsRes = await fetchJson(detailsUrl);
 
       debug.detailsStatus = detailsRes.status;
 
@@ -394,9 +457,38 @@ export async function POST(request: Request) {
       }
 
       // Mutual funds and ETFs: full metadata fetch (NAV, expense ratio, returns, etc.)
-      const result = await fetchGrowwDetails(holding.name, holding.isin);
+      let cachedSearchId: string | undefined;
+      const targetNorm = normalizeSchemeKey(holding.name);
+      const isValidCacheForHolding = (e: any) => {
+        if (!e || !e.search_id) return false;
+        if (holding.assetType === 'mutual_fund' && (e.category === 'ETF' || e.category === 'Stock')) {
+          return false;
+        }
+        return true;
+      };
 
-      if (result?.data) {
+      const directExisting = (holding.isin && newCache[holding.isin]) || newCache[holding.name];
+      if (isValidCacheForHolding(directExisting)) {
+        cachedSearchId = directExisting.search_id;
+      } else if (holding.assetType === 'mutual_fund' && targetNorm) {
+        for (const val of Object.values(newCache)) {
+          if (!isValidCacheForHolding(val)) continue;
+          const candNames = [val.scheme_name, val.fund_name].filter(Boolean);
+          if (candNames.some((n: string) => normalizeSchemeKey(n) === targetNorm)) {
+            cachedSearchId = val.search_id;
+            break;
+          }
+        }
+      }
+
+      const result = await fetchGrowwDetails(holding.name, holding.isin, holding.assetType, cachedSearchId);
+
+      const isInvalidMfReplacement =
+        holding.assetType === 'mutual_fund' &&
+        result?.data &&
+        (result.data.category === 'ETF' || result.data.category === 'Stock');
+
+      if (result?.data && !isInvalidMfReplacement) {
         const details = result.data;
         const cacheIsin = details.isin || holding.isin;
         const now = new Date().toISOString();
@@ -445,6 +537,7 @@ export async function POST(request: Request) {
           level: 'SUCCESS',
           source: 'GROWW',
           assetName: holding.name,
+          assetType: holding.assetType,
           isin: cacheIsin,
           message: `Synced fund details: ${details.scheme_name || holding.name}`,
           details: { nav: details.nav, expense_ratio: details.expense_ratio, rating: details.groww_rating },
@@ -460,6 +553,7 @@ export async function POST(request: Request) {
           level: 'WARN',
           source: 'GROWW',
           assetName: holding.name,
+          assetType: holding.assetType,
           isin: holding.isin,
           message: `Could not find fund on Groww: ${result?.debugInfo?.outcome || 'Details not found'}`,
           details: result?.debugInfo,

@@ -14,6 +14,7 @@ interface TickerItem {
   price: number;
   change: number;
   changePct: number;
+  source?: string;
 }
 
 export function MarketTicker() {
@@ -168,7 +169,12 @@ export function MarketTicker() {
               return (
                 <div
                   key={item.key}
-                  className="flex items-center space-x-2 bg-muted/40 hover:bg-muted/70 px-2.5 py-1 rounded-md text-xs whitespace-nowrap transition-colors border border-border/40 shrink-0"
+                  title={
+                    item.source
+                      ? `${item.source} (${item.symbol}) · ${item.unit}`
+                      : `${item.symbol} · ${item.unit}`
+                  }
+                  className="flex items-center space-x-2 bg-muted/40 hover:bg-muted/70 px-2.5 py-1 rounded-md text-xs whitespace-nowrap transition-colors border border-border/40 shrink-0 cursor-default"
                 >
                   <span className="font-semibold text-foreground">{item.name}:</span>
                   <span className="font-mono font-medium text-foreground">{formatPrice(item)}</span>

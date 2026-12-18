@@ -206,7 +206,7 @@ export const usePortfolioStore = create<PortfolioState>((set, get) => ({
   setTaxSlabConfig: (personId: string, config: Partial<TaxSlabConfig>) => {
     const existing = get().taxSlabConfigs[personId] || {
       personId,
-      approximateIncome: config.slabRate === 0 ? 0 : 1500000,
+      approximateIncome: config.slabRate === 0 ? 0 : 2500000,
       slabRate: config.slabRate ?? 0.30,
       regime: 'new',
     };

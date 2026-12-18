@@ -9,6 +9,7 @@ import {
   getSlabRateFromIncome,
   getHoldingPeriodTag,
   isEligibleEquityAsset,
+  aggregateRealizedTrades,
   STCG_EQUITY_TAX_RATE,
   CESS_RATE,
 } from "@/lib/taxEngine";
@@ -27,6 +28,7 @@ import {
   ShieldCheck,
   Percent,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Sparkles,
   IndianRupee,
@@ -52,6 +54,13 @@ function formatINR(val: number, decimals = 2): string {
   }).format(rounded);
 }
 
+function formatTradeQty(qty: number): string {
+  const rounded = Number(qty.toFixed(3));
+  return new Intl.NumberFormat("en-IN", {
+    maximumFractionDigits: 3,
+  }).format(rounded);
+}
+
 export function TaxAnalyzer() {
   const {
     data,
@@ -74,6 +83,8 @@ export function TaxAnalyzer() {
   const [showTaxBreakdownDetails, setShowTaxBreakdownDetails] = useState<Record<string, boolean>>({});
   const [tradeSearchQuery, setTradeSearchQuery] = useState<Record<string, string>>({});
   const [tradeTypeFilter, setTradeTypeFilter] = useState<Record<string, string>>({});
+  const [tradeViewMode, setTradeViewMode] = useState<Record<string, "grouped" | "lots">>({});
+  const [expandedTradeGroups, setExpandedTradeGroups] = useState<Record<string, boolean>>({});
   const [showConfigForPerson, setShowConfigForPerson] = useState<Record<string, boolean>>({});
   const [isUploading, setIsUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -144,7 +155,7 @@ export function TaxAnalyzer() {
 
       const rawSlabConfig = taxSlabConfigs[person.id] || taxSlabConfigs[person.name] || {
         personId: person.id,
-        approximateIncome: 1500000,
+        approximateIncome: 2500000,
         slabRate: 0.30,
         regime: "new",
       };
@@ -486,16 +497,27 @@ export function TaxAnalyzer() {
             <Card className="border border-border/70 shadow-2xs bg-gradient-to-br from-card to-card/50">
               <CardContent className="p-4 space-y-2">
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span className="font-medium">Total Estimated Tax</span>
+                  <span className="font-medium">
+                    {familySummary.totalAdvanceTaxPaid > 0 ? "Net Tax Payable" : "Total Estimated Tax"}
+                  </span>
                   <div className="p-1.5 rounded-md bg-rose-500/10 text-rose-600 dark:text-rose-400">
                     <Receipt className="h-4 w-4" />
                   </div>
                 </div>
-                <div className="text-2xl font-bold tracking-tight text-rose-600 dark:text-rose-400">
-                  ₹{formatINR(familySummary.totalTaxPayable)}
+                <div className={`text-2xl font-bold tracking-tight ${familySummary.totalNetTaxPayable === 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                  ₹{formatINR(familySummary.totalNetTaxPayable)}
                 </div>
                 <div className="text-[11px] text-muted-foreground">
-                  Includes 4% Health & Education Cess
+                  {familySummary.totalAdvanceTaxPaid > 0 ? (
+                    <span>
+                      Gross: ₹{formatINR(familySummary.totalTaxPayable)} • Paid: ₹{formatINR(familySummary.totalAdvanceTaxPaid)}
+                      {familySummary.totalRefundDue > 0 && (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-medium"> • Refund: ₹{formatINR(familySummary.totalRefundDue)}</span>
+                      )}
+                    </span>
+                  ) : (
+                    "Includes 4% Health & Education Cess"
+                  )}
                 </div>
               </CardContent>
             </Card>
@@ -757,6 +779,20 @@ export function TaxAnalyzer() {
             return true;
           });
 
+          const activeTradeView = tradeViewMode[person.id] || "grouped";
+          const allGroupedTradesCount = aggregateRealizedTrades(trades).length;
+          const groupedTrades = aggregateRealizedTrades(filteredTrades);
+          const filteredTotals = filteredTrades.reduce(
+            (acc, t) => ({
+              buyValue: acc.buyValue + (Number.isFinite(t.buyValue) ? t.buyValue : 0),
+              sellValue: acc.sellValue + (Number.isFinite(t.sellValue) ? t.sellValue : 0),
+              pnl: acc.pnl + (Number.isFinite(t.realizedPnL) ? t.realizedPnL : 0),
+            }),
+            { buyValue: 0, sellValue: 0, pnl: 0 }
+          );
+          const filteredTotalReturnPct =
+            filteredTotals.buyValue > 0 ? (filteredTotals.pnl / filteredTotals.buyValue) * 100 : 0;
+
           return (
             <div
               key={person.id}
@@ -857,7 +893,7 @@ export function TaxAnalyzer() {
                           }}
                           className={`px-2.5 py-1 text-xs rounded font-medium transition-colors ${breakdown.regime === "new" ? "bg-primary text-primary-foreground font-semibold" : "text-muted-foreground hover:text-foreground"}`}
                         >
-                          New (Budget &apos;24)
+                          New (FY 26-27)
                         </button>
                         <button
                           onClick={() => {
@@ -1014,11 +1050,11 @@ export function TaxAnalyzer() {
                       {breakdown.is87ARebateEligible ? (
                         <Badge variant="outline" className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 font-semibold gap-1 py-1">
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          Sec 87A Full Rebate Active (Salary Tax is ₹0.00)
+                          Sec 87A Rebate Active (Normal Slab Tax is ₹0.00)
                         </Badge>
                       ) : (
                         <Badge variant="outline" className="bg-muted text-muted-foreground border-border py-1">
-                          No 87A Rebate (&gt; {breakdown.regime === "new" ? "₹7L" : "₹5L"})
+                          No 87A Rebate (&gt; {breakdown.regime === "new" ? "₹12L" : "₹5L"})
                         </Badge>
                       )}
                     </div>
@@ -1042,13 +1078,13 @@ export function TaxAnalyzer() {
                           className="h-7 text-xs rounded-md border border-border bg-background px-2 py-0.5 text-foreground"
                         >
                           <option value={0}>₹0 / Zero Salary (Non-Earning / Homemaker / Senior Citizen)</option>
-                          <option value={300000}>Up to ₹3 - 4 Lakhs (0% Tax)</option>
-                          <option value={500000}>Up to ₹5 Lakhs (5%)</option>
-                          <option value={800000}>₹7 - 10 Lakhs (10%)</option>
-                          <option value={1100000}>₹10 - 12 Lakhs (15%)</option>
-                          <option value={1400000}>₹12 - 15 Lakhs (20%)</option>
-                          <option value={2000000}>Above ₹15 Lakhs (30%)</option>
-                          <option value={3000000}>Above ₹25 Lakhs (30%)</option>
+                          <option value={400000}>Up to ₹4 Lakhs (0% Tax)</option>
+                          <option value={600000}>₹4 - 8 Lakhs (5%)</option>
+                          <option value={1000000}>₹8 - 12 Lakhs (10%)</option>
+                          <option value={1400000}>₹12 - 16 Lakhs (15%)</option>
+                          <option value={1800000}>₹16 - 20 Lakhs (20%)</option>
+                          <option value={2200000}>₹20 - 24 Lakhs (25%)</option>
+                          <option value={2500000}>Above ₹24 Lakhs (30%)</option>
                         </select>
                       </div>
 
@@ -1068,15 +1104,16 @@ export function TaxAnalyzer() {
                               });
                             } else {
                               const defaultIncomeForRate: Record<number, number> = {
-                                0.05: 500000,
-                                0.10: 800000,
-                                0.15: 1100000,
-                                0.20: 1400000,
-                                0.30: 2000000,
+                                0.05: 600000,
+                                0.10: 1000000,
+                                0.15: 1400000,
+                                0.20: 1800000,
+                                0.25: 2200000,
+                                0.30: 2500000,
                               };
                               setTaxSlabConfig(person.id, {
                                 slabRate: rate,
-                                approximateIncome: slabConfig.annualSalary ? slabConfig.approximateIncome : (defaultIncomeForRate[rate] ?? 2000000),
+                                approximateIncome: slabConfig.annualSalary ? slabConfig.approximateIncome : (defaultIncomeForRate[rate] ?? 2500000),
                               });
                             }
                           }}
@@ -1087,6 +1124,7 @@ export function TaxAnalyzer() {
                           <option value={0.10}>10%</option>
                           <option value={0.15}>15%</option>
                           <option value={0.20}>20%</option>
+                          <option value={0.25}>25%</option>
                           <option value={0.30}>30%</option>
                         </select>
                       </div>
@@ -1192,7 +1230,9 @@ export function TaxAnalyzer() {
                   <Card className="border border-border/80 shadow-2xs bg-rose-50/30 dark:bg-rose-950/10">
                     <CardContent className="p-4 space-y-2">
                       <div className="flex items-center justify-between text-xs text-muted-foreground">
-                        <span className="font-medium text-rose-700 dark:text-rose-300">Total Tax Payable</span>
+                        <span className="font-medium text-rose-700 dark:text-rose-300">
+                          {breakdown.advanceTaxPaid > 0 ? "Net Tax Payable" : "Total Tax Payable"}
+                        </span>
                         <button
                           type="button"
                           onClick={() => toggleTaxBreakdown(person.id)}
@@ -1203,8 +1243,43 @@ export function TaxAnalyzer() {
                           <HelpCircle className="h-3 w-3 text-muted-foreground" />
                         </button>
                       </div>
-                      <div className="text-2xl font-bold tracking-tight text-rose-600 dark:text-rose-400">
-                        ₹{formatINR(breakdown.totalTaxPayable)}
+                      <div className={`text-2xl font-bold tracking-tight ${breakdown.netTaxPayable === 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                        ₹{formatINR(breakdown.netTaxPayable)}
+                      </div>
+                      {breakdown.advanceTaxPaid > 0 && (
+                        <div className="text-[10px] flex items-center justify-between text-muted-foreground">
+                          <span>Gross Tax Liability: ₹{formatINR(breakdown.totalTaxPayable)}</span>
+                          {breakdown.refundDue > 0 && (
+                            <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                              Refund: ₹{formatINR(breakdown.refundDue)}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border/50">
+                        <label
+                          htmlFor={`advance-tax-${person.id}`}
+                          className="text-[10px] font-medium text-muted-foreground whitespace-nowrap"
+                        >
+                          Advance Tax Paid
+                        </label>
+                        <div className="relative w-24">
+                          <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] text-muted-foreground font-mono">
+                            ₹
+                          </span>
+                          <Input
+                            id={`advance-tax-${person.id}`}
+                            type="number"
+                            min={0}
+                            placeholder="0"
+                            value={slabConfig.advanceTaxPaid ? slabConfig.advanceTaxPaid : ""}
+                            onChange={(e) => {
+                              const val = e.target.value === "" ? 0 : Math.max(0, Number(e.target.value) || 0);
+                              setTaxSlabConfig(person.id, { advanceTaxPaid: val });
+                            }}
+                            className="h-6 pl-5 pr-1.5 text-right text-[11px] font-mono bg-background"
+                          />
+                        </div>
                       </div>
                       <div className="text-[10px] text-muted-foreground pt-1 border-t border-border/50 space-y-0.5">
                         {breakdown.taxOnEquitySTCG > 0 && (
@@ -1381,17 +1456,25 @@ export function TaxAnalyzer() {
                         <div className="space-y-0.5 text-blue-700 dark:text-blue-300 font-medium">
                           <div className="flex justify-between">
                             <span>
-                              {breakdown.goldLTCG > 0 ? "4" : "3"}. Debt Mutual Funds (Sec 50AA): ₹{formatINR(breakdown.debtSpecifiedSTCG + breakdown.debtSpecifiedLTCG)} deemed STCG, taxed at {(breakdown.slabRate * 100).toFixed(0)}% slab rate (= ₹{formatINR(breakdown.taxOnDebtSTCG)}) + 4% cess (= ₹{formatINR(breakdown.taxOnDebtSTCG * CESS_RATE)}):
+                              {breakdown.goldLTCG > 0 ? "4" : "3"}. Debt Mutual Funds (Sec 50AA): ₹{formatINR(breakdown.debtSpecifiedSTCG + breakdown.debtSpecifiedLTCG)} deemed STCG, taxed at {breakdown.taxOnDebtSTCG === 0 ? "0%" : `${(breakdown.slabRate * 100).toFixed(0)}%`} slab rate (= ₹{formatINR(breakdown.taxOnDebtSTCG)}) + 4% cess (= ₹{formatINR(breakdown.taxOnDebtSTCG * CESS_RATE)}):
                             </span>
                             <span className="font-semibold text-foreground">+₹{formatINR(breakdown.taxOnDebtSTCG * (1 + CESS_RATE))}</span>
                           </div>
-                          {(breakdown.taxableNormalIncome !== undefined && breakdown.annualSalary !== undefined && breakdown.annualSalary > 0) ? (
+                          {breakdown.taxOnDebtSTCG === 0 && breakdown.taxableDebtSTCG === 0 ? (
+                            <div className="text-[10px] text-emerald-600 dark:text-emerald-400 pl-3 italic">
+                              ↳ Within Basic Exemption Limit: ₹{formatINR(breakdown.debtSpecifiedSTCG + breakdown.debtSpecifiedLTCG)} falls completely within the ₹{formatINR(breakdown.basicExemptionLimit)} Basic Exemption Limit (0% tax).
+                            </div>
+                          ) : breakdown.taxOnDebtSTCG === 0 && breakdown.is87ARebateEligible ? (
+                            <div className="text-[10px] text-emerald-600 dark:text-emerald-400 pl-3 italic">
+                              ↳ Section 87A Rebate: Total taxable income is within the ₹{breakdown.regime === "new" ? "12,00,000" : "5,00,000"} rebate limit, reducing tax on Sec 50AA slab-rate debt gains to ₹0.
+                            </div>
+                          ) : (breakdown.annualSalary !== undefined && breakdown.annualSalary > 0) ? (
                             <div className="text-[10px] text-muted-foreground pl-3 italic">
-                              ↳ Based on ₹{formatINR(breakdown.taxableNormalIncome)} taxable income (Salary ₹{formatINR(breakdown.annualSalary)} - Standard Deduction ₹{formatINR(breakdown.standardDeduction || 0)} + Interest ₹{formatINR(breakdown.interestIncome || 0)}) under {breakdown.regime === "new" ? "New Regime" : "Old Regime"}{breakdown.is87ARebateEligible ? " (Salary receives full Section 87A rebate)" : ""}.
+                              ↳ Based on ₹{formatINR(breakdown.taxableNormalIncome || 0)} normal taxable income (Salary ₹{formatINR(breakdown.annualSalary)} - Standard Deduction ₹{formatINR(breakdown.standardDeduction || 0)} + Interest ₹{formatINR(breakdown.interestIncome || 0)}) under {breakdown.regime === "new" ? "New Regime" : "Old Regime"}.
                             </div>
                           ) : (
-                            <div className="text-[10px] text-emerald-600 dark:text-emerald-400 pl-3 italic">
-                              ↳ Zero salary/normal income: ₹{formatINR(breakdown.debtSpecifiedSTCG + breakdown.debtSpecifiedLTCG)} falls completely within the ₹{formatINR(breakdown.basicExemptionLimit)} Basic Exemption Limit (0% tax).
+                            <div className="text-[10px] text-muted-foreground pl-3 italic">
+                              ↳ Taxed at configured {breakdown.regime === "new" ? "New Regime" : "Old Regime"} slab rate ({(breakdown.slabRate * 100).toFixed(0)}%) on ₹{formatINR(breakdown.taxableDebtSTCG)} above Basic Exemption.
                             </div>
                           )}
                         </div>
@@ -1408,6 +1491,20 @@ export function TaxAnalyzer() {
                         <span>Total Tax Liability:</span>
                         <span className="text-rose-600 dark:text-rose-400 font-mono">₹{formatINR(breakdown.totalTaxPayable)}</span>
                       </div>
+                      {breakdown.advanceTaxPaid > 0 && (
+                        <>
+                          <div className="flex justify-between text-emerald-700 dark:text-emerald-400 font-medium">
+                            <span>Less: Advance Tax Paid:</span>
+                            <span className="font-mono">-₹{formatINR(breakdown.advanceTaxPaid)}</span>
+                          </div>
+                          <div className="flex justify-between font-bold text-foreground pt-1 border-t border-rose-500/25 text-xs">
+                            <span>{breakdown.refundDue > 0 ? "Excess Paid / Refund Due:" : "Net Balance Tax Payable:"}</span>
+                            <span className={`font-mono ${breakdown.refundDue > 0 || breakdown.netTaxPayable === 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                              ₹{formatINR(breakdown.refundDue > 0 ? breakdown.refundDue : breakdown.netTaxPayable)}
+                            </span>
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2087,7 +2184,11 @@ export function TaxAnalyzer() {
                       <div className="flex items-center gap-2">
                         <FileSpreadsheet className="h-4 w-4 text-primary" />
                         <span className="font-semibold text-xs text-foreground">
-                          View Sold Transactions / Realized Trades ({trades.length} trades this FY)
+                          View Sold Transactions / Realized Trades (
+                          {allGroupedTradesCount < trades.length
+                            ? `${allGroupedTradesCount} holdings • ${trades.length} SIP/sell lots`
+                            : `${trades.length} trades`}{" "}
+                          this FY)
                         </span>
                         <Badge variant="secondary" className="text-[10px] px-2 py-0">
                           {isTradesExpanded ? "Click to collapse" : "Click to view details"}
@@ -2102,13 +2203,13 @@ export function TaxAnalyzer() {
 
                     {isTradesExpanded && (
                       <div className="p-4 space-y-3 bg-card border-t border-border/60">
-                        {/* Search & Filter Toolbar */}
-                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+                        {/* Search, Filter & Grouped/Lots Toggle Toolbar */}
+                        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5">
                           <div className="relative flex-1 max-w-sm">
                             <Search className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
                             <Input
                               type="text"
-                              placeholder="Search sold stock or ISIN..."
+                              placeholder="Search sold fund, stock or ISIN..."
                               value={tradeSearchQuery[person.id] || ""}
                               onChange={(e) =>
                                 setTradeSearchQuery((prev) => ({
@@ -2120,122 +2221,354 @@ export function TaxAnalyzer() {
                             />
                           </div>
 
-                          <div className="flex items-center gap-1 overflow-x-auto">
-                            {([
-                              { id: "ALL", label: `All (${trades.length})` },
-                              ...(trades.some((t) => t.category?.includes("Debt"))
-                                ? [{ id: "debt", label: `Debt Funds (${trades.filter((t) => t.category?.includes("Debt")).length})` }]
-                                : []),
-                              ...(trades.some((t) => t.category?.includes("Gold"))
-                                ? [{ id: "gold", label: `Gold Funds (${trades.filter((t) => t.category?.includes("Gold")).length})` }]
-                                : []),
-                              ...(trades.some((t) => !t.category?.includes("Debt") && !t.category?.includes("Gold"))
-                                ? [{ id: "equity", label: `Equity (${trades.filter((t) => !t.category?.includes("Debt") && !t.category?.includes("Gold")).length})` }]
-                                : []),
-                              { id: "short_term", label: `Short Term (${trades.filter((t) => t.tradeType === "short_term").length})` },
-                              { id: "long_term", label: `Long Term (${trades.filter((t) => t.tradeType === "long_term").length})` },
-                            ]).map((typ) => {
-                              const isSelected = (tradeTypeFilter[person.id] || "ALL") === typ.id;
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1 overflow-x-auto">
+                              {([
+                                { id: "ALL", label: `All (${trades.length})` },
+                                ...(trades.some((t) => t.category?.includes("Debt"))
+                                  ? [{ id: "debt", label: `Debt Funds (${trades.filter((t) => t.category?.includes("Debt")).length})` }]
+                                  : []),
+                                ...(trades.some((t) => t.category?.includes("Gold"))
+                                  ? [{ id: "gold", label: `Gold Funds (${trades.filter((t) => t.category?.includes("Gold")).length})` }]
+                                  : []),
+                                ...(trades.some((t) => !t.category?.includes("Debt") && !t.category?.includes("Gold"))
+                                  ? [{ id: "equity", label: `Equity (${trades.filter((t) => !t.category?.includes("Debt") && !t.category?.includes("Gold")).length})` }]
+                                  : []),
+                                { id: "short_term", label: `Short Term (${trades.filter((t) => t.tradeType === "short_term").length})` },
+                                { id: "long_term", label: `Long Term (${trades.filter((t) => t.tradeType === "long_term").length})` },
+                              ]).map((typ) => {
+                                const isSelected = (tradeTypeFilter[person.id] || "ALL") === typ.id;
 
-                              return (
-                                <button
-                                  key={typ.id}
-                                  onClick={() =>
-                                    setTradeTypeFilter((prev) => ({
-                                      ...prev,
-                                      [person.id]: typ.id,
-                                    }))
-                                  }
-                                  className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
-                                    isSelected
-                                      ? "bg-primary text-primary-foreground font-semibold"
-                                      : "bg-muted hover:bg-muted/80 text-muted-foreground"
-                                  }`}
-                                >
-                                  {typ.label}
-                                </button>
-                              );
-                            })}
+                                return (
+                                  <button
+                                    key={typ.id}
+                                    onClick={() =>
+                                      setTradeTypeFilter((prev) => ({
+                                        ...prev,
+                                        [person.id]: typ.id,
+                                      }))
+                                    }
+                                    className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                      isSelected
+                                        ? "bg-primary text-primary-foreground font-semibold"
+                                        : "bg-muted hover:bg-muted/80 text-muted-foreground"
+                                    }`}
+                                  >
+                                    {typ.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {/* Grouped vs Individual Lots Switcher */}
+                            <div className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setTradeViewMode((prev) => ({ ...prev, [person.id]: "grouped" }))
+                                }
+                                className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+                                  activeTradeView === "grouped"
+                                    ? "bg-background text-foreground shadow-2xs font-semibold"
+                                    : "text-muted-foreground hover:text-foreground"
+                                }`}
+                              >
+                                Accumulated ({groupedTrades.length})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setTradeViewMode((prev) => ({ ...prev, [person.id]: "lots" }))
+                                }
+                                className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+                                  activeTradeView === "lots"
+                                    ? "bg-background text-foreground shadow-2xs font-semibold"
+                                    : "text-muted-foreground hover:text-foreground"
+                                }`}
+                              >
+                                All Lots ({filteredTrades.length})
+                              </button>
+                            </div>
                           </div>
                         </div>
 
                         {/* Trades Table */}
-                        <div className="rounded-lg border border-border/80 overflow-x-auto max-h-96 overflow-y-auto">
-                          <table className="w-full text-left text-xs">
-                            <thead className="bg-muted/60 text-muted-foreground font-medium sticky top-0 border-b border-border z-10">
-                              <tr>
-                                <th className="p-2.5">Stock / Asset</th>
-                                <th className="p-2.5">Type / Asset Class</th>
-                                <th className="p-2.5 text-right">Qty</th>
-                                <th className="p-2.5">Buy Date & Price</th>
-                                <th className="p-2.5">Sell Date & Price</th>
-                                <th className="p-2.5 text-right">Sell Value</th>
-                                <th className="p-2.5 text-right">Realised P&L</th>
-                                <th className="p-2.5 text-right">Return %</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-border/60">
-                              {filteredTrades.length === 0 ? (
+                        <div className="rounded-lg border border-border/80 overflow-x-auto max-h-[28rem] overflow-y-auto">
+                          {activeTradeView === "grouped" ? (
+                            <table className="w-full text-left text-xs">
+                              <thead className="bg-muted/60 text-muted-foreground font-medium sticky top-0 border-b border-border z-10">
                                 <tr>
-                                  <td colSpan={8} className="p-4 text-center text-muted-foreground">
-                                    No transactions match your search.
-                                  </td>
+                                  <th className="p-2.5">Fund / Stock</th>
+                                  <th className="p-2.5">Type / Tax Class</th>
+                                  <th className="p-2.5 text-right">Total Qty</th>
+                                  <th className="p-2.5 text-right">Total Invested</th>
+                                  <th className="p-2.5 text-right">Total Sold</th>
+                                  <th className="p-2.5 text-right">Realised P&L</th>
+                                  <th className="p-2.5 text-right">Return %</th>
                                 </tr>
-                              ) : (
-                                filteredTrades.map((t) => {
-                                  const isGain = t.realizedPnL >= 0;
-                                  return (
-                                    <tr key={t.id} className="hover:bg-muted/30 transition-colors">
-                                      <td className="p-2.5 font-medium text-foreground">
-                                        <div className="font-semibold">{t.name}</div>
-                                        {t.isin && <div className="text-[10px] text-muted-foreground font-mono">{t.isin}</div>}
-                                      </td>
-                                      <td className="p-2.5">
-                                        <Badge
-                                          variant="outline"
-                                          className={`text-[10px] font-mono ${
-                                            t.category?.includes("Gold")
-                                              ? "border-amber-500/30 text-amber-600 dark:text-amber-400 bg-amber-500/5"
-                                              : t.category?.includes("Debt")
-                                              ? "border-blue-500/30 text-blue-600 dark:text-blue-400 bg-blue-500/5"
-                                              : t.tradeType === "long_term"
-                                              ? "border-emerald-500/30 text-emerald-600 dark:text-emerald-400 bg-emerald-500/5"
-                                              : "border-purple-500/30 text-purple-600 dark:text-purple-400 bg-purple-500/5"
-                                          }`}
+                              </thead>
+                              <tbody className="divide-y divide-border/60">
+                                {groupedTrades.length === 0 ? (
+                                  <tr>
+                                    <td colSpan={7} className="p-4 text-center text-muted-foreground">
+                                      No transactions match your search.
+                                    </td>
+                                  </tr>
+                                ) : (
+                                  groupedTrades.map((g) => {
+                                    const isGain = g.totalRealizedPnL >= 0;
+                                    const hasMultipleLots = g.lots.length > 1;
+                                    const groupExpandKey = `${person.id}:${g.key}`;
+                                    const isGroupExpanded = !!expandedTradeGroups[groupExpandKey];
+                                    const termLabel = g.category?.includes("Gold")
+                                      ? "Gold (Sec 112)"
+                                      : g.category?.includes("Debt")
+                                      ? "Debt (Sec 50AA)"
+                                      : g.hasLongTerm && g.hasShortTerm
+                                      ? "Equity (LTCG + STCG)"
+                                      : g.hasLongTerm
+                                      ? "Equity LTCG"
+                                      : "Equity STCG";
+
+                                    return (
+                                      <React.Fragment key={g.key}>
+                                        <tr
+                                          onClick={() => {
+                                            if (!hasMultipleLots) return;
+                                            setExpandedTradeGroups((prev) => ({
+                                              ...prev,
+                                              [groupExpandKey]: !prev[groupExpandKey],
+                                            }));
+                                          }}
+                                          className={`transition-colors ${
+                                            hasMultipleLots ? "cursor-pointer hover:bg-muted/40" : "hover:bg-muted/30"
+                                          } ${isGroupExpanded ? "bg-muted/30" : ""}`}
                                         >
-                                          {t.category?.includes("Gold")
-                                            ? "Gold (Sec 112)"
-                                            : t.category?.includes("Debt")
-                                            ? "Debt (Sec 50AA)"
-                                            : t.tradeType === "long_term"
-                                            ? "Equity LTCG"
-                                            : "Equity STCG"}
-                                        </Badge>
-                                      </td>
-                                      <td className="p-2.5 text-right font-mono">{t.quantity}</td>
-                                      <td className="p-2.5 text-muted-foreground">
-                                        <div>{t.buyDate}</div>
-                                        <div className="text-[11px] font-mono text-foreground">₹{formatINR(t.buyPrice)}</div>
-                                      </td>
-                                      <td className="p-2.5 text-muted-foreground">
-                                        <div>{t.sellDate}</div>
-                                        <div className="text-[11px] font-mono text-foreground">₹{formatINR(t.sellPrice)}</div>
-                                      </td>
-                                      <td className="p-2.5 text-right font-mono text-foreground">
-                                        ₹{formatINR(t.sellValue)}
-                                      </td>
-                                      <td className={`p-2.5 text-right font-mono font-semibold ${isGain ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
-                                        {isGain ? "+" : ""}₹{formatINR(t.realizedPnL)}
-                                      </td>
-                                      <td className={`p-2.5 text-right font-mono ${isGain ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
-                                        {isGain ? "+" : ""}{(t.returnPercentage || 0).toFixed(2)}%
-                                      </td>
-                                    </tr>
-                                  );
-                                })
+                                          <td className="p-2.5 font-medium text-foreground">
+                                            <div className="flex items-start gap-1.5">
+                                              {hasMultipleLots ? (
+                                                <span className="mt-0.5 text-muted-foreground shrink-0">
+                                                  {isGroupExpanded ? (
+                                                    <ChevronDown className="h-3.5 w-3.5" />
+                                                  ) : (
+                                                    <ChevronRight className="h-3.5 w-3.5" />
+                                                  )}
+                                                </span>
+                                              ) : (
+                                                <span className="w-3.5 shrink-0" />
+                                              )}
+                                              <div>
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                  <span className="font-semibold">{g.name}</span>
+                                                  {hasMultipleLots && (
+                                                    <Badge variant="secondary" className="text-[10px] px-1.5 py-0 font-mono">
+                                                      {g.lots.length} lots
+                                                    </Badge>
+                                                  )}
+                                                </div>
+                                                {g.isin && (
+                                                  <div className="text-[10px] text-muted-foreground font-mono mt-0.5">
+                                                    {g.isin}
+                                                    {hasMultipleLots && ` • Click to ${isGroupExpanded ? "hide" : "inspect"} SIP/sell lots`}
+                                                  </div>
+                                                )}
+                                              </div>
+                                            </div>
+                                          </td>
+                                          <td className="p-2.5">
+                                            <Badge
+                                              variant="outline"
+                                              className={`text-[10px] font-mono ${
+                                                g.category?.includes("Gold")
+                                                  ? "border-amber-500/30 text-amber-600 dark:text-amber-400 bg-amber-500/5"
+                                                  : g.category?.includes("Debt")
+                                                  ? "border-blue-500/30 text-blue-600 dark:text-blue-400 bg-blue-500/5"
+                                                  : g.hasLongTerm && !g.hasShortTerm
+                                                  ? "border-emerald-500/30 text-emerald-600 dark:text-emerald-400 bg-emerald-500/5"
+                                                  : g.hasShortTerm && !g.hasLongTerm
+                                                  ? "border-purple-500/30 text-purple-600 dark:text-purple-400 bg-purple-500/5"
+                                                  : "border-indigo-500/30 text-indigo-600 dark:text-indigo-400 bg-indigo-500/5"
+                                              }`}
+                                            >
+                                              {termLabel}
+                                            </Badge>
+                                          </td>
+                                          <td className="p-2.5 text-right font-mono">{formatTradeQty(g.totalQuantity)}</td>
+                                          <td className="p-2.5 text-right">
+                                            <div className="font-mono font-medium text-foreground">
+                                              ₹{formatINR(g.totalBuyValue)}
+                                            </div>
+                                            <div className="text-[10px] font-mono text-muted-foreground">
+                                              {hasMultipleLots ? `Avg ₹${formatINR(g.avgBuyPrice)}` : `${g.earliestBuyDate} @ ₹${formatINR(g.avgBuyPrice)}`}
+                                            </div>
+                                          </td>
+                                          <td className="p-2.5 text-right">
+                                            <div className="font-mono font-medium text-foreground">
+                                              ₹{formatINR(g.totalSellValue)}
+                                            </div>
+                                            <div className="text-[10px] font-mono text-muted-foreground">
+                                              {hasMultipleLots ? `${g.latestSellDate} · Avg ₹${formatINR(g.avgSellPrice)}` : `${g.latestSellDate} @ ₹${formatINR(g.avgSellPrice)}`}
+                                            </div>
+                                          </td>
+                                          <td className={`p-2.5 text-right font-mono font-semibold ${isGain ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                                            {isGain ? "+" : ""}₹{formatINR(g.totalRealizedPnL)}
+                                          </td>
+                                          <td className={`p-2.5 text-right font-mono ${isGain ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                                            {isGain ? "+" : ""}{g.returnPercentage.toFixed(2)}%
+                                          </td>
+                                        </tr>
+
+                                        {hasMultipleLots && isGroupExpanded && g.lots.map((lot) => {
+                                          const lotGain = lot.realizedPnL >= 0;
+                                          return (
+                                            <tr key={lot.id} className="bg-muted/20 text-[11px] text-muted-foreground hover:bg-muted/30">
+                                              <td className="py-1.5 pl-8 pr-2.5">
+                                                <span className="font-mono">Buy {lot.buyDate} → Sell {lot.sellDate}</span>
+                                              </td>
+                                              <td className="py-1.5 px-2.5">
+                                                <span className="font-mono uppercase text-[10px]">
+                                                  {lot.tradeType === "long_term" ? "LTCG" : "STCG"}
+                                                </span>
+                                              </td>
+                                              <td className="py-1.5 px-2.5 text-right font-mono">{formatTradeQty(lot.quantity)}</td>
+                                              <td className="py-1.5 px-2.5 text-right font-mono">
+                                                <div>₹{formatINR(lot.buyValue)}</div>
+                                                <div className="text-[10px]">@ ₹{formatINR(lot.buyPrice)}</div>
+                                              </td>
+                                              <td className="py-1.5 px-2.5 text-right font-mono">
+                                                <div>₹{formatINR(lot.sellValue)}</div>
+                                                <div className="text-[10px]">@ ₹{formatINR(lot.sellPrice)}</div>
+                                              </td>
+                                              <td className={`py-1.5 px-2.5 text-right font-mono font-medium ${lotGain ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                                                {lotGain ? "+" : ""}₹{formatINR(lot.realizedPnL)}
+                                              </td>
+                                              <td className={`py-1.5 px-2.5 text-right font-mono ${lotGain ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                                                {lotGain ? "+" : ""}{(lot.returnPercentage || 0).toFixed(2)}%
+                                              </td>
+                                            </tr>
+                                          );
+                                        })}
+                                      </React.Fragment>
+                                    );
+                                  })
+                                )}
+                              </tbody>
+                              {groupedTrades.length > 0 && (
+                                <tfoot className="bg-muted/70 font-semibold border-t border-border sticky bottom-0 z-10">
+                                  <tr>
+                                    <td className="p-2.5 text-foreground" colSpan={3}>
+                                      Total ({groupedTrades.length} holdings / {filteredTrades.length} lots)
+                                    </td>
+                                    <td className="p-2.5 text-right font-mono text-foreground">
+                                      ₹{formatINR(filteredTotals.buyValue)}
+                                    </td>
+                                    <td className="p-2.5 text-right font-mono text-foreground">
+                                      ₹{formatINR(filteredTotals.sellValue)}
+                                    </td>
+                                    <td className={`p-2.5 text-right font-mono ${filteredTotals.pnl >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                                      {filteredTotals.pnl >= 0 ? "+" : ""}₹{formatINR(filteredTotals.pnl)}
+                                    </td>
+                                    <td className={`p-2.5 text-right font-mono ${filteredTotalReturnPct >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                                      {filteredTotalReturnPct >= 0 ? "+" : ""}{filteredTotalReturnPct.toFixed(2)}%
+                                    </td>
+                                  </tr>
+                                </tfoot>
                               )}
-                            </tbody>
-                          </table>
+                            </table>
+                          ) : (
+                            <table className="w-full text-left text-xs">
+                              <thead className="bg-muted/60 text-muted-foreground font-medium sticky top-0 border-b border-border z-10">
+                                <tr>
+                                  <th className="p-2.5">Stock / Asset</th>
+                                  <th className="p-2.5">Type / Asset Class</th>
+                                  <th className="p-2.5 text-right">Qty</th>
+                                  <th className="p-2.5 text-right">Buy Value</th>
+                                  <th className="p-2.5 text-right">Sell Value</th>
+                                  <th className="p-2.5 text-right">Realised P&L</th>
+                                  <th className="p-2.5 text-right">Return %</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-border/60">
+                                {filteredTrades.length === 0 ? (
+                                  <tr>
+                                    <td colSpan={7} className="p-4 text-center text-muted-foreground">
+                                      No transactions match your search.
+                                    </td>
+                                  </tr>
+                                ) : (
+                                  filteredTrades.map((t) => {
+                                    const isGain = t.realizedPnL >= 0;
+                                    return (
+                                      <tr key={t.id} className="hover:bg-muted/30 transition-colors">
+                                        <td className="p-2.5 font-medium text-foreground">
+                                          <div className="font-semibold">{t.name}</div>
+                                          {t.isin && <div className="text-[10px] text-muted-foreground font-mono">{t.isin}</div>}
+                                        </td>
+                                        <td className="p-2.5">
+                                          <Badge
+                                            variant="outline"
+                                            className={`text-[10px] font-mono ${
+                                              t.category?.includes("Gold")
+                                                ? "border-amber-500/30 text-amber-600 dark:text-amber-400 bg-amber-500/5"
+                                                : t.category?.includes("Debt")
+                                                ? "border-blue-500/30 text-blue-600 dark:text-blue-400 bg-blue-500/5"
+                                                : t.tradeType === "long_term"
+                                                ? "border-emerald-500/30 text-emerald-600 dark:text-emerald-400 bg-emerald-500/5"
+                                                : "border-purple-500/30 text-purple-600 dark:text-purple-400 bg-purple-500/5"
+                                            }`}
+                                          >
+                                            {t.category?.includes("Gold")
+                                              ? "Gold (Sec 112)"
+                                              : t.category?.includes("Debt")
+                                              ? "Debt (Sec 50AA)"
+                                              : t.tradeType === "long_term"
+                                              ? "Equity LTCG"
+                                              : "Equity STCG"}
+                                          </Badge>
+                                        </td>
+                                        <td className="p-2.5 text-right font-mono">{formatTradeQty(t.quantity)}</td>
+                                        <td className="p-2.5 text-right">
+                                          <div className="font-mono text-foreground">₹{formatINR(t.buyValue)}</div>
+                                          <div className="text-[10px] font-mono text-muted-foreground">{t.buyDate} @ ₹{formatINR(t.buyPrice)}</div>
+                                        </td>
+                                        <td className="p-2.5 text-right">
+                                          <div className="font-mono text-foreground">₹{formatINR(t.sellValue)}</div>
+                                          <div className="text-[10px] font-mono text-muted-foreground">{t.sellDate} @ ₹{formatINR(t.sellPrice)}</div>
+                                        </td>
+                                        <td className={`p-2.5 text-right font-mono font-semibold ${isGain ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                                          {isGain ? "+" : ""}₹{formatINR(t.realizedPnL)}
+                                        </td>
+                                        <td className={`p-2.5 text-right font-mono ${isGain ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                                          {isGain ? "+" : ""}{(t.returnPercentage || 0).toFixed(2)}%
+                                        </td>
+                                      </tr>
+                                    );
+                                  })
+                                )}
+                              </tbody>
+                              {filteredTrades.length > 0 && (
+                                <tfoot className="bg-muted/70 font-semibold border-t border-border sticky bottom-0 z-10">
+                                  <tr>
+                                    <td className="p-2.5 text-foreground" colSpan={3}>
+                                      Total ({filteredTrades.length} lots)
+                                    </td>
+                                    <td className="p-2.5 text-right font-mono text-foreground">
+                                      ₹{formatINR(filteredTotals.buyValue)}
+                                    </td>
+                                    <td className="p-2.5 text-right font-mono text-foreground">
+                                      ₹{formatINR(filteredTotals.sellValue)}
+                                    </td>
+                                    <td className={`p-2.5 text-right font-mono ${filteredTotals.pnl >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                                      {filteredTotals.pnl >= 0 ? "+" : ""}₹{formatINR(filteredTotals.pnl)}
+                                    </td>
+                                    <td className={`p-2.5 text-right font-mono ${filteredTotalReturnPct >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                                      {filteredTotalReturnPct >= 0 ? "+" : ""}{filteredTotalReturnPct.toFixed(2)}%
+                                    </td>
+                                  </tr>
+                                </tfoot>
+                              )}
+                            </table>
+                          )}
                         </div>
                       </div>
                     )}
